@@ -1,5 +1,7 @@
 # Escalane alpha – known issues
 
+> Written for alpha testers before the repository was archived. The limitations below still apply; no fixes will follow.
+
 This alpha is for evaluation. Please read this page before you report a bug.
 The issues below are already known.
 

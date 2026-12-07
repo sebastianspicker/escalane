@@ -1,5 +1,7 @@
 # Contributing
 
+> **This repository is archived.** It no longer accepts issues, pull requests or security reports, and no fixes will be released. You are welcome to fork it; see [ARCHIVE.md](ARCHIVE.md).
+
 Escalane is a public alpha. Bug reports, documentation fixes, and code changes
 are welcome. For a large change to behavior or interfaces, open an issue first
 so we can agree on the approach.

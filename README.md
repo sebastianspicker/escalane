@@ -2,6 +2,8 @@
 
 # Escalane
 
+> **Archived proof of concept.** This repository is no longer maintained and is provided "as is", without warranty or support. This project shows that alarm intake, acknowledgement and escalation for devices and phones can run self-hosted on open-source software, instead of a commercial alarm server or on-call service. **Alternatives:** [Alerta](https://alerta.io/), [Keep](https://github.com/keephq/keep), [ntfy](https://ntfy.sh/), [ilert](https://www.ilert.com/), [PagerDuty](https://www.pagerduty.com/). See [Alternatives](#alternatives).
+
 Escalane turns device alarm triggers into a worklist for operators and
 acknowledgement links for responders. It records each alarm’s history in
 PostgreSQL and uses background workers to send notifications and escalate
@@ -12,11 +14,12 @@ unanswered alarms. You can also configure the service and manage alarms through 
 <details>
 <summary>Status and limitations</summary>
 
-**Project status:** Escalane is an independent experimental project exploring device-alarm
-worklists, acknowledgements and escalation. Developed independently alongside my main
-professional work. The public alpha is a starting point for evaluation and adaptation, not a
-ready-to-use response system. Live notification integrations still need verification in the
-intended environment.
+**Project status: archived proof of concept.** This project shows that alarm intake,
+acknowledgement and escalation for devices and phones can run self-hosted on open-source
+software, instead of a commercial alarm server or on-call service. It is no longer
+maintained and is provided "as is". Review and test it before reuse; you are responsible for
+adapting it to your needs. Live notification integrations were never verified in a real
+environment.
 
 **Disclaimer.** This project has not been validated for emergency response or
 safety-critical duties. Operators must assess delivery, escalation, outages and failure
@@ -25,7 +28,7 @@ live response.
 
 </details>
 
-Escalane is a public alpha intended for evaluation. It has not been validated
+Escalane has not been validated
 for emergency response or uses that require safety, security, or compliance
 assurance.
 
@@ -237,3 +240,15 @@ to a network.
 
 Escalane is licensed under the [MIT License](LICENSE). Participation is governed
 by the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Alternatives
+
+These maintained projects cover similar ground.
+
+| Project | What it is | Type | Link |
+|---|---|---|---|
+| Alerta | Alert aggregation and deduplication | open source | [alerta.io](https://alerta.io/) |
+| Keep | Open-source alert management | open source | [github.com](https://github.com/keephq/keep) |
+| ntfy | HTTP push notifications to phones and desktops | open source | [ntfy.sh](https://ntfy.sh/) |
+| ilert | On-call, alerting and incident response | commercial | [ilert.com](https://www.ilert.com/) |
+| PagerDuty | On-call and incident management | commercial | [pagerduty.com](https://www.pagerduty.com/) |
