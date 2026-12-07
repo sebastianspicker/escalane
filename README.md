@@ -124,16 +124,16 @@ Makefile creates and uses `.venv`. The package supports Python `>=3.14,<3.15`.
 
 ## Quick start
 
-Run these commands from the repository root. Create a local environment file,
-replace the PostgreSQL password in both `POSTGRES_PASSWORD` and `DATABASE_URL`,
-set random `ADMIN_API_KEY` and `YEALINK_DEVICE_TOKEN` values, and enable
-loopback-only simulation:
+Run these commands from the repository root. Create a local environment file:
 
 ```bash
 cp .env.example .env
 ```
 
-Set these values in `.env` before starting:
+In `.env`, replace the PostgreSQL password in both `POSTGRES_PASSWORD` and
+`DATABASE_URL`, and set random `ADMIN_API_KEY` and `YEALINK_DEVICE_TOKEN`
+values. Then enable loopback-only simulation by setting these values before
+starting:
 
 ```text
 BASE_URL=http://localhost:8080

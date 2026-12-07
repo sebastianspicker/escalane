@@ -110,20 +110,24 @@ See [Security](../SECURITY.md) for the rest of the deployment controls.
 
 ## Recover queued work and retry delivery
 
-A recovery run handles no more than `RECOVERY_EVENT_LIMIT` events. The default
-is 5,000, and the accepted range is 1 to 100,000. Within that run, Escalane
-locks and commits at most `OUTBOX_BATCH_SIZE` rows per transaction. The default
-is 25, and the accepted range is 1 to 500.
+Recovery is bounded by three settings:
 
-`RECOVERY_BUDGET_SECONDS` limits how long recovery should spend between
-batches. Its default is 10 seconds and its maximum is 300 seconds. This is a
-soft budget rather than a provider timeout: a slow Redis request may keep a
-batch running beyond it. When one alarm stream fails, recovery blocks that
-stream for the rest of the run and continues with other streams. Stable ARQ job
-identities prevent a second job while the first one for the same event is still
-queued, waiting to retry, or running. An event that is published again after its
-job finished runs again; its delivery records stop a repeat send unless the
-earlier provider result was unclear.
+- `RECOVERY_EVENT_LIMIT`: a recovery run handles no more than this many events.
+  The default is 5,000, and the accepted range is 1 to 100,000.
+- `OUTBOX_BATCH_SIZE`: within that run, Escalane locks and commits at most this
+  many rows per transaction. The default is 25, and the accepted range is
+  1 to 500.
+- `RECOVERY_BUDGET_SECONDS`: limits how long recovery should spend between
+  batches. Its default is 10 seconds and its maximum is 300 seconds. This is a
+  soft budget rather than a provider timeout: a slow Redis request may keep a
+  batch running beyond it.
+
+When one alarm stream fails, recovery blocks that stream for the rest of the
+run and continues with other streams. Stable ARQ job identities prevent a
+second job while the first one for the same event is still queued, waiting to
+retry, or running. An event that is published again after its job finished runs
+again; its delivery records stop a repeat send unless the earlier provider
+result was unclear.
 
 The worker retries a failed delivery up to 12 times over about six minutes.
 The waits double from 1 second up to 60 seconds. After the last try the step
