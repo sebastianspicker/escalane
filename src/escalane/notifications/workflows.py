@@ -141,6 +141,10 @@ async def _page_step(
         ticket_id = await _collect_retryable(
             errors, notification.handle_zammad_ticket(session, alarm, enriched, ack_url)
         )
+        if ticket_id is None and errors:
+            # Created, but the record failed: keep the ID, or the next try opens another.
+            await session.refresh(alarm)
+            ticket_id = notification.created_ticket_id
         if ticket_id:
             alarm.zammad_ticket_id = ticket_id
             await session.commit()

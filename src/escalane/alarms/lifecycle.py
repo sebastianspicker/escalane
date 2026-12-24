@@ -111,18 +111,13 @@ def _merge_json_object(
     return cast(ColumnElement[Any], sqlite_merged)
 
 
-def _meta_note_value(
-    session: AsyncSession,
-    key: str,
-    note: str | None,
-) -> object | None:
-    if not note:
-        return None
-    return _merge_json_object(
-        Alarm.meta,
-        {key: note},
-        dialect_name=session.get_bind().dialect.name,
-    )
+def _merged_meta(session: AsyncSession, **entries: str | None) -> dict[str, object]:
+    """Return the update that adds the given entries to the metadata, if there are any."""
+    patch = {key: value for key, value in entries.items() if value}
+    if not patch:
+        return {}
+    dialect_name = session.get_bind().dialect.name
+    return {"meta": _merge_json_object(Alarm.meta, patch, dialect_name=dialect_name)}
 
 
 async def _resolve_compare_and_set_loss(
@@ -226,10 +221,7 @@ def _transition_values(
         return values
     timestamp_key, actor_key, note_key = fields
     values.update({timestamp_key: datetime.now(UTC), actor_key: actor})
-    meta_value = _meta_note_value(session, note_key, note)
-    if meta_value is not None:
-        values["meta"] = meta_value
-    return values
+    return values | _merged_meta(session, **{note_key: note})
 
 
 async def get_alarm_by_ack_token(session: AsyncSession, ack_token: str) -> Alarm | None:
@@ -248,8 +240,13 @@ async def acknowledge_alarm(
     *,
     acked_by: str | None = None,
     note: str | None = None,
+    browser: str | None = None,
 ) -> bool:
-    """Acknowledge a triggered alarm exactly once and persist its outbox events."""
+    """Acknowledge a triggered alarm exactly once and persist its outbox events.
+
+    ``browser`` is a fingerprint of the page that acknowledged. It is stored with the
+    change, so the same person is recognised even if the answer never reached them.
+    """
     if alarm.status == AlarmStatus.ACKNOWLEDGED:
         return await _resolve_compare_and_set_loss(
             session,
@@ -269,10 +266,8 @@ async def acknowledge_alarm(
         "status": AlarmStatus.ACKNOWLEDGED,
         "acked_at": datetime.now(UTC),
         "acked_by": acked_by,
+        **_merged_meta(session, ack_note=note, ack_browser=browser),
     }
-    meta_value = _meta_note_value(session, "ack_note", note)
-    if meta_value is not None:
-        values["meta"] = meta_value
 
     if not await _set_alarm_state(
         session,
@@ -346,6 +341,7 @@ async def apply_alarm_state_change(
     target_status: AlarmStatus,
     actor: str | None = None,
     note: str | None = None,
+    browser: str | None = None,
     logger: logging.Logger,
 ) -> AlarmStateOutcome:
     """Apply an alarm state command and dispatch its durable lifecycle events."""
@@ -355,6 +351,7 @@ async def apply_alarm_state_change(
             alarm,
             acked_by=actor,
             note=note,
+            browser=browser,
         )
     else:
         changed = await transition_alarm(

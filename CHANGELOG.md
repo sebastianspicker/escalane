@@ -10,8 +10,56 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- The Compose network now has fixed addresses. Stop an existing stack once
+  with `docker compose ... down` (without `--volumes`) before the upgrade.
+- Behind a reverse proxy on the same host, set
+  `TRUSTED_PROXY_CIDRS=172.30.57.1/32`. The API logs
+  `forwarded_header_from_untrusted_peer` when the address is wrong.
+- The API and the worker refuse to start with settings that cannot work, such
+  as a loopback `BASE_URL` together with a live channel.
+- API requests with unknown fields are refused. Escalation policies need an
+  enabled target in step 0, and the policy ID must be `default`.
+- `escalane_queue_overdue_age_seconds` and `escalane_worker_up` come from the
+  API and stay visible when the worker is gone. Alert on both.
+
+### Added
+
+- Recovery of lost pages. Once a minute the worker compares open alarms of the
+  last 24 hours with the policy and sends every page that is due but missing.
+- Worker state in the metrics, in `/healthz/details`, on the system page and
+  as a container health check.
+- `occurred_at` in state callbacks, so that receivers can order them.
+- `live_enabled` in simulated deliveries. It says whether the channel is set up
+  for live use.
+- An import preview that runs the whole import and shows what would change.
+- Commands for backup, restore, upgrade, rollback and a reverse proxy, and a
+  table of the answers that a phone can get.
+
 ### Changed
 
+- A button press is stored in PostgreSQL before Redis is involved. It is no
+  longer lost while Redis is down. A press after the alarm was closed raises a
+  new alarm.
+- All SMS, Signal and webhook targets of a step are paged at the same time and
+  before the Zammad ticket is created.
+- The acknowledgement page says "You have this alarm" to whoever took it, also
+  after a reload, and names that person to everybody else. A closed alarm shows
+  neither person nor room.
+- Seeds and policies are checked before they are stored: addresses against
+  their channel, unknown or repeated keys, and records that active devices
+  still need. Fields that a seed or a device request leaves out keep their
+  value.
+- Sorting by severity or status follows urgency. Exports apply the search and
+  say when they are incomplete.
+- Error pages, the activity timeline and the system page are translated.
+- Opening more than ten unknown acknowledgement links a minute from one address
+  is refused.
+- Redis writes every change to disk before it answers.
+- `make container-check` builds the image first and follows one alarm to its
+  page. `make test-postgres-smoke` no longer falls back to `DATABASE_URL`.
+- A release refuses a tag that is already published.
 - Redesigned the operator console, responder page and static demo
   ("dark cockpit"). Chrome is neutral, red marks
   only triggered alarms, amber only acknowledged ones, and closed alarms stay
@@ -40,8 +88,8 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 - CI, pre-commit, and the installed-wheel smoke check now run the Makefile
   targets, so local and CI verification share one definition. Pull requests
   also build and validate the Pages demo.
-- Updated pinned `pyjwt` to 2.15.1 and `urllib3` to 2.8.0 to clear
-  pip-audit advisories.
+- Updated pinned `pyjwt` to 2.15.1, `urllib3` to 2.8.0 and the development
+  dependency `filelock` to 4.3.2 to clear pip-audit advisories.
 
 ### Removed
 
@@ -54,6 +102,22 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 
 ### Fixed
 
+- A delivery task is retried after every failure. A database restart could end
+  it for good, and the page was never sent.
+- One slow or failing target no longer delays or stops the others, and a failed
+  audit record no longer causes a second Zammad ticket.
+- An unforeseen answer, such as the page of a proxy, no longer counts as a final
+  refusal. Signal answers with HTTP 400 are repeated.
+- Zammad receives tags in the form it expects, and `ZAMMAD_PRIORITY_ID_P0` is
+  used.
+- A client can no longer forge its address with an extra `X-Forwarded-For` line.
+- Two open tabs of the same acknowledgement link both stay usable, and an
+  expired form keeps what was typed.
+- Bulk actions continue after a deleted alarm and report refused ones.
+- CSV exports cannot start a formula after a separator or a quote.
+- An import that is repeated after a lock conflict keeps its audit record.
+- `make package-check` stops at the first failure and refuses packages without
+  an exact pin.
 - The worklist search now treats `%` and `_` as plain characters. Searching
   `door_` no longer also lists `dooropen`.
 - `make package-check` now stops when it cannot create its temporary

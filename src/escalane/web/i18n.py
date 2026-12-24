@@ -194,7 +194,7 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "simulation_empty_help": "Trigger a simulated alarm to create connector activity.",
         "confirm_clear_notifications": "Clear all simulated notification records?",
         "system_help": "Current readiness and dependency state reported by the service.",
-        "activity_help": "Recorded operator changes to alarms and configuration.",
+        "activity_help": "Recorded operator changes to the configuration.",
         "activity_empty_help": "Recorded operator changes will appear here.",
         "action_not_completed": "Action not completed",
         "reference": "Reference",
@@ -243,13 +243,14 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "ack_yours": "You have this alarm",
         "ack_yours_help": "Escalation has stopped. Nobody else will be paged.",
         "ack_taken_by": "{name} has this alarm",
-        "ack_taken": "Someone has this alarm",
+        "ack_taken": "This alarm has been acknowledged",
         "ack_taken_since": "Acknowledged",
         "ack_taken_help": "Escalation has stopped.",
         "ack_closed_title": "This alarm is closed",
         "ack_closed_help": "There is nothing more to do here.",
         "ack_note_lost": (
-            "Someone else was faster, so your note was not saved. Tell them directly if it matters."
+            "Your note was not saved, because the alarm was no longer waiting for someone. "
+            "Pass it on directly if it matters."
         ),
         "ack_press_again": (
             "This page was open for a long time. Press the button once more to acknowledge "
@@ -262,9 +263,7 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "flash_bulk_refused": "{count} refused because of their state",
         "flash_bulk_pending": "{count} waiting for the worker to notify others",
         "unchanged_triggered": "Nothing changed. The alarm is still waiting for someone.",
-        "unchanged_acknowledged": (
-            "Nothing changed. Someone else has already acknowledged this alarm."
-        ),
+        "unchanged_acknowledged": "Nothing changed. This alarm was already acknowledged.",
         "unchanged_resolved": "Nothing changed. This alarm was already resolved.",
         "unchanged_cancelled": "Nothing changed. This alarm was already cancelled.",
         "text_kept_as_note": "Your text was saved as a note.",
@@ -287,7 +286,7 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "result_error": "failed, will be tried again",
         "result_permanent_error": "failed for good",
         "result_skipped": "not sent",
-        "result_exhausted": "gave up after all attempts",
+        "result_exhausted": "no success after several attempts",
         "result_pending": "in progress",
         "system_application": "Application",
         "system_database": "Database",
@@ -507,7 +506,7 @@ CATALOGUE: dict[str, dict[str, str]] = {
         ),
         "confirm_clear_notifications": "Alle simulierten Benachrichtigungseinträge löschen?",
         "system_help": "Aktuelle Bereitschaft und Abhängigkeiten, die der Dienst meldet.",
-        "activity_help": "Protokollierte Änderungen an Alarmen und Konfiguration.",
+        "activity_help": "Protokollierte Änderungen an der Konfiguration.",
         "activity_empty_help": "Protokollierte Änderungen werden hier angezeigt.",
         "action_not_completed": "Aktion nicht abgeschlossen",
         "reference": "Referenz",
@@ -563,8 +562,8 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "ack_closed_title": "Dieser Alarm ist abgeschlossen",
         "ack_closed_help": "Hier ist nichts mehr zu tun.",
         "ack_note_lost": (
-            "Jemand anderes war schneller, deshalb wurde Ihre Notiz nicht gespeichert. Geben "
-            "Sie wichtige Hinweise direkt weiter."
+            "Ihre Notiz wurde nicht gespeichert, weil der Alarm nicht mehr auf jemanden "
+            "wartete. Geben Sie wichtige Hinweise direkt weiter."
         ),
         "ack_press_again": (
             "Diese Seite war lange geöffnet. Drücken Sie die Schaltfläche noch einmal, um den"
@@ -579,9 +578,7 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "flash_bulk_refused": "{count} wegen ihres Status abgelehnt",
         "flash_bulk_pending": "{count} warten auf den Worker, der andere benachrichtigt",
         "unchanged_triggered": "Es wurde nichts geändert. Der Alarm wartet noch auf jemanden.",
-        "unchanged_acknowledged": (
-            "Es wurde nichts geändert. Jemand anderes hat diesen Alarm bereits übernommen."
-        ),
+        "unchanged_acknowledged": "Es wurde nichts geändert. Dieser Alarm war bereits übernommen.",
         "unchanged_resolved": "Es wurde nichts geändert. Dieser Alarm war bereits abgeschlossen.",
         "unchanged_cancelled": "Es wurde nichts geändert. Dieser Alarm war bereits storniert.",
         "text_kept_as_note": "Ihr Text wurde als Notiz gespeichert.",
@@ -604,7 +601,7 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "result_error": "fehlgeschlagen, wird wiederholt",
         "result_permanent_error": "endgültig fehlgeschlagen",
         "result_skipped": "nicht gesendet",
-        "result_exhausted": "nach allen Versuchen aufgegeben",
+        "result_exhausted": "nach mehreren Versuchen ohne Erfolg",
         "result_pending": "in Arbeit",
         "system_application": "Anwendung",
         "system_database": "Datenbank",

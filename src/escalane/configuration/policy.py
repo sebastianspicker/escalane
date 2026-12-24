@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import asdict, dataclass, replace
 from typing import Literal, get_args
@@ -79,7 +80,13 @@ def _webhook_problem(address: str, settings: Settings) -> str | None:
     allowed = {item.strip().lower() for item in settings.webhook_allowed_hosts.split(",")}
     if host.lower() not in allowed:
         return f"uses host {host!r}, which is not in WEBHOOK_ALLOWED_HOSTS"
-    return None
+    if url.username is not None or url.password is not None:
+        return "must not contain a user name or password"
+    try:
+        public = ipaddress.ip_address(host).is_global
+    except ValueError:
+        return None  # A name. The worker checks its addresses before each delivery.
+    return None if public else "must not use a private or local address"
 
 
 def normalised_target_address(
@@ -111,19 +118,28 @@ def normalised_target_address(
     return address
 
 
-async def ensure_first_step_pages(session: AsyncSession) -> None:
+async def ensure_first_step_pages(session: AsyncSession, settings: Settings) -> None:
     """Refuse a stored schedule that pages nobody when an alarm starts."""
     rows = (
         await session.execute(
-            select(EscalationStep.step_no, EscalationTarget.enabled)
+            select(EscalationStep.step_no, EscalationTarget.enabled, EscalationTarget.channel)
             .join(EscalationTarget, EscalationTarget.id == EscalationStep.target_id)
             .where(EscalationStep.policy_id == DEFAULT_POLICY_ID)
         )
     ).all()
-    if rows and not any(step_no == 0 and enabled for step_no, enabled in rows):
+    first = {channel for step_no, enabled, channel in rows if step_no == 0 and enabled}
+    if rows and not first:
         raise ValidationError(
             "Step 0 needs at least one enabled target. Otherwise nobody is paged when an "
             "alarm starts."
+        )
+    # Without any channel a policy can only be prepared. The API and the worker report
+    # that at startup.
+    usable = set(settings.notification_channels())
+    if first and usable and not settings.simulation_enabled and not first & usable:
+        raise ValidationError(
+            f"Step 0 uses only {', '.join(sorted(first))}, which this server is not set up for. "
+            f"Add a target for one of: {', '.join(sorted(usable))}."
         )
 
 
@@ -379,7 +395,7 @@ async def apply_escalation_policy(
     await _replace_policy_steps(session, policy_id=command.policy_id, steps=command.steps)
     try:
         await session.flush()
-        await ensure_first_step_pages(session)
+        await ensure_first_step_pages(session, settings)
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()

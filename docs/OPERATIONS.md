@@ -260,8 +260,7 @@ run. A step that you remove is skipped. The worker adds a new step to open
 alarms within a minute.
 
 Delivery audit lookups use a logical key scoped to the alarm, channel, and
-target. A successful Zammad ticket creation remains identifiable even if the
-provider returns no ticket ID. During acknowledgement recovery, Escalane first
+target. During acknowledgement recovery, Escalane first
 removes completed and permanently rejected deliveries for the alarm's current
 ticket, then applies the candidate limit.
 

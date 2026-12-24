@@ -164,8 +164,10 @@ type SeedSummary = dict[str, _Summary]
 async def _locked(session: AsyncSession, model: Any, condition: Any) -> Any:
     """Lock one row FOR NO KEY UPDATE.
 
-    Imports change these rows but never delete them, so a button press that refers to
-    them (a foreign key check) does not have to wait for the import.
+    Imports change these rows but never delete them, so a press or a delivery record that
+    refers to them (a foreign key check) does not wait for this lock. A press still waits
+    for an import that renames a person or a room, because both then change the one
+    dashboard revision row, and for an import that changes the pressed device.
     """
     return await session.scalar(select(model).where(condition).with_for_update(key_share=True))
 
@@ -312,7 +314,9 @@ async def _apply_policy(
             target.id, target.channel, target.address, settings
         )
         row = await session.scalar(
-            select(EscalationTarget).where(EscalationTarget.id == target.id).with_for_update()
+            select(EscalationTarget)
+            .where(EscalationTarget.id == target.id)
+            .with_for_update(key_share=True)
         )
         _write(session, EscalationTarget, row, target, summary["escalation_targets"])
     await session.flush()
@@ -321,7 +325,7 @@ async def _apply_policy(
         await _replace_steps(session, seed.escalation_steps)
         await session.flush()
         summary["escalation_steps"].updated = len(seed.escalation_steps)
-    await ensure_first_step_pages(session)
+    await ensure_first_step_pages(session, settings)
 
 
 async def apply_seed(

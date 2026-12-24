@@ -141,6 +141,7 @@ class TriggerService:
         self._redis = redis
         self._settings = settings
         self._rate_limit_bucket = rate_limit_bucket
+        self._limited: dict[str, bool] = {}
 
     async def _lock_device(self, token: str) -> Device | None:
         """Load the active device for a token and serialize its presses until commit."""
@@ -317,9 +318,14 @@ class TriggerService:
         return False
 
     async def _over_limit(self, subject: str) -> bool:
-        """Count one event per minute. Without Redis nothing is limited: a press comes first."""
+        """Count this press once, however often the write is tried.
+
+        Without Redis nothing is limited, because the press comes first.
+        """
         if self._rate_limit_bucket is None:
             return False
+        if subject in self._limited:
+            return self._limited[subject]
         try:
             async with asyncio.timeout(self._LIMIT_TIMEOUT_SECONDS):
                 count = await increment_with_expiry(
@@ -328,7 +334,8 @@ class TriggerService:
         except Exception as exc:
             logger.warning("trigger_limit_unavailable", extra={"error": type(exc).__name__})
             return False
-        return count > self._settings.rate_limit_per_minute
+        self._limited[subject] = count > self._settings.rate_limit_per_minute
+        return self._limited[subject]
 
     async def _reject_token(self, token: str, client_ip: str) -> TriggerResult:
         """Answer unknown and inactive tokens alike and slow down guessing by address."""

@@ -88,6 +88,7 @@
     const pill = document.querySelector("[data-connection]");
     const text = pill?.querySelector("[data-connection-text]");
     let confirmedAt = Date.now();
+    let dataAt = Date.now();
     let failures = 0;
     let ended = false;
     const show = (message, offline) => {
@@ -98,7 +99,7 @@
     const render = () => {
       if (!pill) return;
       if (ended) show(pill.dataset.expired, true);
-      else if (failures >= 2) show(pill.dataset.offline.replace("{time}", new Date(confirmedAt).toLocaleTimeString()), true);
+      else if (failures >= 2) show(pill.dataset.offline.replace("{time}", new Date(dataAt).toLocaleTimeString()), true);
       else {
         // Announcing every tick would drown a screen reader, so only changes of state are read out.
         text?.setAttribute("aria-hidden", "true");
@@ -109,7 +110,8 @@
     };
     return {
       render,
-      succeeded: () => { confirmedAt = Date.now(); failures = 0; ended = false; render(); },
+      // The list on screen is as old as the last answer that still matched it.
+      succeeded: (matches) => { confirmedAt = Date.now(); if (matches) dataAt = confirmedAt; failures = 0; ended = false; render(); },
       failed: () => { failures += 1; render(); },
       sessionEnded: () => { ended = true; render(); },
     };
@@ -131,7 +133,7 @@
       let payload = null;
       try { payload = request.status === 200 ? JSON.parse(request.responseText) : null; } catch { /* An HTML page, for example from a proxy. */ }
       if (!payload?.revision) { connection.failed(); return; }
-      connection.succeeded();
+      connection.succeeded(payload.revision === notice.dataset.revision);
       if (payload.revision !== notice.dataset.revision) notice.hidden = false;
     };
     request.send();

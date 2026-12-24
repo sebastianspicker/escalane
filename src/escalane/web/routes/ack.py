@@ -106,10 +106,14 @@ async def _ack_response(
     status_code: int = 200,
     error: str | None = None,
     values: dict[str, str] | None = None,
-    just_acknowledged: bool | None = None,
 ) -> HTMLResponse:
-    """Render the page for this link and keep its CSRF cookie usable for an hour."""
+    """Render the page for this link and keep its CSRF cookie usable for an hour.
+
+    The browser that acknowledged is remembered for a day, so that whoever has the alarm
+    is told so again after a reload.
+    """
     locale = requested_locale(request, lang)
+    yours = _csrf_matches(alarm.meta.get("ack_browser"), _fingerprint(csrf_token))
     response = HTMLResponse(
         render_ack_page(
             alarm,
@@ -120,7 +124,7 @@ async def _ack_response(
             csrf_token=csrf_token,
             error=translate(error, locale) if error else None,
             values=values,
-            just_acknowledged=just_acknowledged,
+            yours=yours,
         ),
         status_code=status_code,
     )
@@ -132,10 +136,15 @@ async def _ack_response(
         httponly=True,
         secure=is_secure_request(request, get_app_settings(request)),
         samesite="strict",
-        max_age=3600,
+        max_age=86400 if yours else 3600,
     )
     persist_requested_locale(request, response)
     return response
+
+
+def _fingerprint(csrf_token: str) -> str:
+    """Identify the browser without storing a value that could be sent back to us."""
+    return hashlib.sha256(csrf_token.encode()).hexdigest()
 
 
 def _page_token(cookie: str | None) -> str:
@@ -181,6 +190,9 @@ async def ack_submit(
     )
     # Longer than allowed by a little, so that the schema can still tell and say so.
     values = {"acked_by": _typed(form, "acked_by", 200), "note": _typed(form, "note", 3000)}
+    if alarm.status != AlarmStatus.TRIGGERED:
+        # Nothing to press any more. The page says who has the alarm or that it is closed.
+        return await page(values=values)
     if not _csrf_matches(csrf_cookie, submitted_token):
         # The page was open for too long. A second press works, with everything kept.
         return await page(
@@ -193,7 +205,6 @@ async def ack_submit(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, error="ack_too_long", values=values
         )
 
-    changed = False
     try:
         outcome = await apply_alarm_state_change(
             session,
@@ -202,9 +213,9 @@ async def ack_submit(
             target_status=AlarmStatus.ACKNOWLEDGED,
             actor=payload.acked_by,
             note=payload.note,
+            browser=_fingerprint(submitted_token),
             logger=logger,
         )
-        changed = outcome.changed
         if outcome.pending:
             logger.warning(
                 "ack_event_delivery_pending",
@@ -212,4 +223,4 @@ async def ack_submit(
             )
     except ConflictError:
         logger.info("ack_after_close", extra={"alarm_id": str(alarm.id)})
-    return await page(just_acknowledged=changed, values=values)
+    return await page(values=values)

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -27,11 +28,16 @@ async def create_ticket(
     alarm: Alarm,
     zammad: ZammadTicketProvider,
     ticket_payload: dict[str, Any],
+    *,
+    on_created: Callable[[int], object] = lambda _ticket_id: None,
 ) -> int | None:
-    """Create at most one ticket per alarm and return its ID."""
+    """Create at most one ticket per alarm and return its ID.
+
+    ``on_created`` learns the ID before it is recorded, in case that write fails.
+    """
     lock = _ticket_locks.setdefault(alarm.id, asyncio.Lock())
     async with lock:
-        return await _create_ticket(session, alarm, zammad, ticket_payload)
+        return await _create_ticket(session, alarm, zammad, ticket_payload, on_created)
 
 
 async def _create_ticket(
@@ -39,6 +45,7 @@ async def _create_ticket(
     alarm: Alarm,
     zammad: ZammadTicketProvider,
     ticket_payload: dict[str, Any],
+    on_created: Callable[[int], object],
 ) -> int | None:
     """Create a ticket unless a terminal outcome is already on record."""
     prior = await notification_delivery.completed_notification(
@@ -81,6 +88,7 @@ async def _create_ticket(
                 "Zammad ticket creation failed"
             ) from error
         return None
+    on_created(ticket_id)
     await notification_delivery.log_notification(
         session,
         alarm_id=alarm.id,

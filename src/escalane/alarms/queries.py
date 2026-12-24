@@ -95,6 +95,8 @@ class _PageBoundary:
             )
         except ValueError as exc:
             raise InvalidAlarmCursor("Malformed cursor") from exc
+        if abs(boundary.rank) > max(len(_STATUS_URGENCY), len(PRIORITY_ALL)):
+            raise InvalidAlarmCursor("Malformed cursor")
         if boundary.sort_by != sort_by:
             raise InvalidAlarmCursor("Cursor belongs to another sort order")
         return boundary

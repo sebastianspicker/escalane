@@ -82,8 +82,8 @@ class AlarmOut(BaseModel):
     @field_validator("meta")
     @classmethod
     def drop_token_digest(cls, value: dict[str, Any]) -> dict[str, Any]:
-        """Hide a hash of the device token that older versions stored with each alarm."""
-        return {key: item for key, item in value.items() if key != "idempotency"}
+        """Hide the hash of the device token (older versions) and of the responder's page."""
+        return {k: item for k, item in value.items() if k not in {"idempotency", "ack_browser"}}
 
 
 class _StrictIn(BaseModel):
@@ -132,7 +132,7 @@ class TargetIn(_StrictIn):
 class StepIn(_StrictIn):
     step_no: int = Field(ge=0, le=MAX_STEP_NO)
     after_seconds: int = Field(ge=0, le=MAX_STEP_DELAY_SECONDS)
-    target_ids: list[str] = Field(min_length=1)
+    target_ids: list[StoredText] = Field(min_length=1)
 
 
 class EscalationPolicyIn(_StrictIn):

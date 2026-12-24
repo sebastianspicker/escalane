@@ -10,7 +10,7 @@ import httpx
 from escalane.providers.base import (
     BaseConnector,
     BaseConnectorConfig,
-    ProviderPermanentError,
+    ProviderTemporaryError,
 )
 
 
@@ -90,15 +90,16 @@ class ZammadClient(BaseConnector):
             The created ticket ID
 
         Raises:
-            ProviderPermanentError: If the response doesn't contain a valid ticket ID
+            ProviderTemporaryError: If the response doesn't contain a valid ticket ID
             httpx.HTTPStatusError: If the API request fails
         """
         resp = await self._post("/api/v1/tickets", json=payload)
         data = resp.json()
         ticket_id = data.get("id")
         if not isinstance(ticket_id, int):
-            # The ticket may exist, so trying again could create one ticket after another.
-            raise ProviderPermanentError("Zammad response missing ticket id")
+            # Zammad names every ticket it creates. This is an answer from something in
+            # front of it, such as a maintenance page.
+            raise ProviderTemporaryError("Zammad response missing ticket id")
         return ticket_id
 
     async def add_internal_note(self, ticket_id: int, subject: str, body: str) -> None:
