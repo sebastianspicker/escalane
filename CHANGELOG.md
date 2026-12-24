@@ -57,6 +57,8 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 - Opening more than ten unknown acknowledgement links a minute from one address
   is refused.
 - Redis writes every change to disk before it answers.
+- The image no longer installs a compiler and `libpq`. All dependencies come as
+  wheels for amd64 and arm64.
 - `make container-check` builds the image first and follows one alarm to its
   page. `make test-postgres-smoke` no longer falls back to `DATABASE_URL`.
 - A release refuses a tag that is already published.

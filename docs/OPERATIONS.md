@@ -102,26 +102,26 @@ has arrived do they stop Escalane and exchange the names of the two databases.
 The current data stays available under a dated name. The block ends at the first
 line that fails.
 
-Put the name of your backup into the second line:
+Put the name of your backup into the first line:
 
 ```bash
-( set -e
-  dump="escalane-<time>.dump"
+( dump="escalane-<time>.dump"
   previous="alarm_before_$(date +%Y%m%d%H%M%S)"
   compose() { docker compose --env-file .env -f deploy/docker-compose.yml "$@"; }
-  compose exec -T postgres pg_restore --list < "$dump" > /dev/null
-  compose exec -T postgres dropdb -U alarm --maintenance-db=postgres --if-exists alarm_restored
-  compose exec -T postgres createdb -U alarm --maintenance-db=postgres alarm_restored
-  compose exec -T postgres \
-    pg_restore -U alarm -d alarm_restored --single-transaction --exit-on-error < "$dump"
-  compose stop api worker
-  compose exec -T postgres psql -U alarm -d postgres --single-transaction -v ON_ERROR_STOP=1 \
+  compose exec -T postgres pg_restore --list < "$dump" > /dev/null \
+  && compose exec -T postgres \
+    dropdb -U alarm --maintenance-db=postgres --if-exists alarm_restored \
+  && compose exec -T postgres createdb -U alarm --maintenance-db=postgres alarm_restored \
+  && compose exec -T postgres \
+    pg_restore -U alarm -d alarm_restored --single-transaction --exit-on-error < "$dump" \
+  && compose stop api worker \
+  && compose exec -T postgres psql -U alarm -d postgres --single-transaction -v ON_ERROR_STOP=1 \
     -c "ALTER DATABASE alarm RENAME TO $previous" \
-    -c "ALTER DATABASE alarm_restored RENAME TO alarm"
-  compose run --rm --no-deps migration
-  compose up -d --wait --no-deps api worker
-  curl --fail http://127.0.0.1:8080/readyz
-  echo "Restored. The previous data is in the database $previous." )
+    -c "ALTER DATABASE alarm_restored RENAME TO alarm" \
+  && compose run --rm --no-deps migration \
+  && compose up -d --wait --no-deps api worker \
+  && curl --fail http://127.0.0.1:8080/readyz \
+  && echo "Restored. The previous data is in the database $previous." )
 ```
 
 From `stop` until the end, presses are refused and nobody is paged, so make
@@ -160,13 +160,12 @@ Delete the previous database when you are sure that nobody needs it.
    line that fails:
 
    ```bash
-   ( set -e
-     compose() { docker compose --env-file .env -f deploy/docker-compose.yml "$@"; }
-     compose pull migration api worker
-     compose up -d --wait postgres redis
-     compose run --rm --no-deps migration
-     compose up -d --wait --no-deps --force-recreate api worker
-     curl --fail http://127.0.0.1:8080/readyz )
+   ( compose() { docker compose --env-file .env -f deploy/docker-compose.yml "$@"; }
+     compose pull migration api worker \
+     && compose up -d --wait postgres redis \
+     && compose run --rm --no-deps migration \
+     && compose up -d --wait --no-deps --force-recreate api worker \
+     && curl --fail http://127.0.0.1:8080/readyz )
    ```
 
 6. Press the button of one device and check that the page arrives.
@@ -183,16 +182,16 @@ them first. If the release added no migration, skip the `downgrade` line. From
 `stop` until the end, presses are refused and nobody is paged.
 
 ```bash
-docker compose --env-file .env -f deploy/docker-compose.yml stop api worker
-docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps migration alembic downgrade <old-revision>
+docker compose --env-file .env -f deploy/docker-compose.yml stop api worker \
+  && docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps migration alembic downgrade <old-revision>
 ```
 
 Then set `ESCALANE_IMAGE` in `.env` to the previous digest and start it without
 the migration service:
 
 ```bash
-docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps --force-recreate api worker
-curl --fail http://127.0.0.1:8080/readyz
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps --force-recreate api worker \
+  && curl --fail http://127.0.0.1:8080/readyz
 ```
 
 If a downgrade is not possible, restore the backup from before the upgrade with

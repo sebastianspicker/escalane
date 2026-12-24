@@ -15,7 +15,6 @@ postgres_container="${network}-postgres"
 redis_container="${network}-redis"
 api_container="${network}-api"
 worker_container="${network}-worker"
-worker_job_id="container-smoke-recovery-${run_suffix}"
 postgres_image="${POSTGRES_IMAGE:-postgres:16}"
 redis_image="${REDIS_IMAGE:-redis:7}"
 admin_api_key="$(openssl rand -hex 32)"
@@ -28,10 +27,14 @@ cleanup() {
   trap - EXIT
 
   if [[ $status -ne 0 ]]; then
-    docker logs "$api_container" 2>/dev/null || true
-    docker logs "$worker_container" 2>/dev/null || true
-    docker logs "$postgres_container" 2>/dev/null || true
-    docker logs "$redis_container" 2>/dev/null || true
+    echo "--- log of the api container"
+    docker logs "$api_container" 2>&1 || true
+    echo "--- log of the worker container"
+    docker logs "$worker_container" 2>&1 || true
+    echo "--- log of the postgres container"
+    docker logs "$postgres_container" 2>&1 || true
+    echo "--- log of the redis container"
+    docker logs "$redis_container" 2>&1 || true
   fi
 
   docker rm --force --volumes \
@@ -106,9 +109,9 @@ docker run --rm \
   "$image" \
   alembic upgrade head
 
-# Start the real ARQ entrypoint in simulation mode, then enqueue its harmless
-# recovery task and wait for the persisted ARQ result. This proves startup,
-# Redis consumption, database access, task registration, and completion.
+# Start the real ARQ entrypoint in simulation mode. The press at the end proves that it
+# reads Redis, reaches the database and finishes its work. The worker keeps no job
+# results, so there is none to wait for.
 docker run --detach \
   --name "$worker_container" \
   --read-only --tmpfs /tmp \
@@ -121,41 +124,6 @@ docker run --detach \
   "$image" \
   arq escalane.worker.settings.WorkerSettings \
   >/dev/null
-
-docker run --rm --interactive \
-  --network "$network" \
-  --env REDIS_URL="redis://${redis_container}:6379/0" \
-  --env WORKER_JOB_ID="$worker_job_id" \
-  "$image" \
-  python - <<'PY'
-import asyncio
-import os
-
-from arq.connections import RedisSettings, create_pool
-
-
-async def main() -> None:
-    redis = await create_pool(RedisSettings.from_dsn(os.environ["REDIS_URL"]))
-    try:
-        job = await redis.enqueue_job(
-            "recover_incomplete_alarm_events",
-            _job_id=os.environ["WORKER_JOB_ID"],
-        )
-        if job is None:
-            raise RuntimeError("ARQ recovery smoke job was not enqueued")
-        await job.result(timeout=30)
-        print(f"ARQ recovery job completed: {job.job_id}")
-    finally:
-        await redis.aclose()
-
-
-asyncio.run(main())
-PY
-
-if [[ "$(docker inspect --format '{{.State.Running}}' "$worker_container")" != true ]]; then
-  echo "The ARQ worker exited after processing the recovery smoke job." >&2
-  exit 1
-fi
 
 # Run the same image after migration and bind an ephemeral loopback port for probing.
 docker run --detach \
@@ -234,6 +202,12 @@ for _attempt in $(seq 1 30); do
 done
 if [[ "$paged" != true ]]; then
   echo "The worker did not page the target of the smoke alarm." >&2
+  exit 1
+fi
+
+# The health check of the Compose stack has to see the running worker as healthy.
+if ! docker exec "$worker_container" arq --check escalane.worker.settings.WorkerSettings; then
+  echo "The worker paged the target but does not report itself as healthy." >&2
   exit 1
 fi
 
