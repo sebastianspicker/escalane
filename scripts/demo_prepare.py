@@ -137,7 +137,7 @@ def _resolve_admin_key(cli_value: str | None) -> str:
 def _extract_detail(payload: dict[str, Any] | list[Any] | None) -> str | None:
     """Extract a structured API error message when the response provides one."""
     if isinstance(payload, dict):
-        detail = payload.get("detail")
+        detail = payload.get("detail") or payload.get("error")
         if isinstance(detail, str):
             return detail
     return None
@@ -156,6 +156,35 @@ def _require_ready(
             f"Service not ready (HTTP {ready.status_code}) at {base_url}/readyz."
         )
     return ready
+
+
+def _require_simulation(
+    *,
+    base_url: str,
+    admin_key: str,
+    timeout_seconds: float,
+    request_func: RequestFunc,
+) -> None:
+    """Refuse any instance that is not in simulation mode, before anything is written.
+
+    The seed replaces the escalation policy. On a real instance, nobody real would be
+    paged afterwards.
+    """
+    result = request_func(
+        "GET",
+        f"{base_url}/v1/simulation/status",
+        {"X-Admin-Key": admin_key},
+        None,
+        timeout_seconds,
+    )
+    if result.status_code == 200:
+        return
+    if result.status_code == 401:
+        raise DemoPrepareError("Unauthorized (401). Check ADMIN_API_KEY. Nothing was changed.")
+    raise DemoPrepareError(
+        f"The service at {base_url} is not in simulation mode (HTTP {result.status_code}). "
+        "Nothing was changed. Use a separate local stack with SIMULATION_ENABLED=true."
+    )
 
 
 def _load_seed(
@@ -238,6 +267,12 @@ def run_prepare(
 
     ready = _require_ready(
         base_url=resolved_base_url,
+        timeout_seconds=timeout_seconds,
+        request_func=request_func,
+    )
+    _require_simulation(
+        base_url=resolved_base_url,
+        admin_key=admin_key,
         timeout_seconds=timeout_seconds,
         request_func=request_func,
     )
