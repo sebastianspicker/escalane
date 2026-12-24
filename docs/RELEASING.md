@@ -59,7 +59,8 @@ existing annotated tag in its `tag` input. That workflow verifies that the tagge
 commit belongs to `main`, validates the release metadata, runs CI, builds and
 tests the container, pushes it to GHCR, and creates the GitHub prerelease. It
 refuses a tag that already has a GitHub release. Releases started together run
-one after the other.
+one after the other. GitHub keeps only one of them waiting, so a third one
+replaces the second.
 
 Deploy and verify the published image by digest. Follow
 [Upgrade an installation](OPERATIONS.md#upgrade-an-installation), which also

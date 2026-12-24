@@ -6,7 +6,6 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Callable
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -21,6 +20,9 @@ logger = logging.getLogger("escalane")
 # The first page and a due escalation step can want the ticket at the same moment.
 # Both run in the one worker process, so a local lock is enough.
 _ticket_locks: WeakValueDictionary[uuid.UUID, asyncio.Lock] = WeakValueDictionary()
+# Tickets that exist in Zammad while the database could not record them. The next try
+# records them instead of opening another one.
+_unrecorded_tickets: dict[uuid.UUID, int] = {}
 
 
 async def create_ticket(
@@ -28,16 +30,11 @@ async def create_ticket(
     alarm: Alarm,
     zammad: ZammadTicketProvider,
     ticket_payload: dict[str, Any],
-    *,
-    on_created: Callable[[int], object] = lambda _ticket_id: None,
 ) -> int | None:
-    """Create at most one ticket per alarm and return its ID.
-
-    ``on_created`` learns the ID before it is recorded, in case that write fails.
-    """
+    """Create at most one ticket per alarm and return its ID."""
     lock = _ticket_locks.setdefault(alarm.id, asyncio.Lock())
     async with lock:
-        return await _create_ticket(session, alarm, zammad, ticket_payload, on_created)
+        return await _create_ticket(session, alarm, zammad, ticket_payload)
 
 
 async def _create_ticket(
@@ -45,12 +42,13 @@ async def _create_ticket(
     alarm: Alarm,
     zammad: ZammadTicketProvider,
     ticket_payload: dict[str, Any],
-    on_created: Callable[[int], object],
 ) -> int | None:
     """Create a ticket unless a terminal outcome is already on record."""
+    # A failed write makes the loaded alarm unreadable.
+    alarm_id = alarm.id
     prior = await notification_delivery.completed_notification(
         session,
-        alarm_id=alarm.id,
+        alarm_id=alarm_id,
         channel="zammad",
         target_id=None,
         payload_matches={"action": "create_ticket"},
@@ -61,18 +59,19 @@ async def _create_ticket(
     try:
         started_at = time.monotonic()
         try:
-            ticket_id = await zammad.create_ticket(ticket_payload)
+            if alarm_id not in _unrecorded_tickets:
+                _unrecorded_tickets[alarm_id] = await zammad.create_ticket(ticket_payload)
         finally:
             observe_latency("provider_delivery", time.monotonic() - started_at)
     except Exception as error:
         safe_error = notification_delivery.safe_delivery_error(error)
         logger.error(
             "zammad_create_ticket_failed",
-            extra={"alarm_id": str(alarm.id), "error": safe_error},
+            extra={"alarm_id": str(alarm_id), "error": safe_error},
         )
         await notification_delivery.log_notification(
             session,
-            alarm_id=alarm.id,
+            alarm_id=alarm_id,
             channel="zammad",
             target_id=None,
             payload={"action": "create_ticket"},
@@ -88,15 +87,16 @@ async def _create_ticket(
                 "Zammad ticket creation failed"
             ) from error
         return None
-    on_created(ticket_id)
+    ticket_id = _unrecorded_tickets[alarm_id]
     await notification_delivery.log_notification(
         session,
-        alarm_id=alarm.id,
+        alarm_id=alarm_id,
         channel="zammad",
         target_id=None,
         payload={"action": "create_ticket", "ticket_id": ticket_id},
         result="ok",
     )
+    _unrecorded_tickets.pop(alarm_id, None)
     return ticket_id
 
 

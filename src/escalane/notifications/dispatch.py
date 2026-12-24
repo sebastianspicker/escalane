@@ -8,7 +8,6 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from functools import partial
 from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -87,8 +86,6 @@ class NotificationService:
         # Targets are paged at the same time but share one database session.
         self._session_lock = asyncio.Lock()
         self._ticket_failure: notification_delivery.NotificationDeliveryError | None = None
-        # Known here even if the database could not record it.
-        self.created_ticket_id: int | None = None
 
     async def send(
         self,
@@ -616,8 +613,6 @@ class NotificationService:
         self, session: AsyncSession, alarm: Alarm, payload: NotificationPayload
     ) -> int | None:
         """Ask Zammad for the ticket at most once per run; a slow Zammad must not add up."""
-        if self.created_ticket_id is not None:
-            return self.created_ticket_id
         if self._ticket_failure is not None:
             raise self._ticket_failure
         try:
@@ -626,7 +621,6 @@ class NotificationService:
                 alarm,
                 self._zammad,
                 notification_payloads.build_zammad_ticket_payload(payload, self._zammad.config),
-                on_created=partial(setattr, self, "created_ticket_id"),
             )
         except notification_delivery.NotificationAuditError:
             raise

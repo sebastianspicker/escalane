@@ -97,61 +97,90 @@ before you depend on it.
 
 ## Restore PostgreSQL
 
-A restore replaces the whole database. Presses that arrive in the meantime are
-refused, so use a maintenance window and make sure that alarms reach people in
-another way.
+The commands load the backup into a second database first. Only when all of it
+has arrived do they stop Escalane and exchange the names of the two databases.
+The current data stays available under a dated name. The block ends at the first
+line that fails.
 
-The commands create the database anew. Restoring over an existing one leaves
-objects from newer versions behind, and the next upgrade then fails.
+Put the name of your backup into the second line:
 
 ```bash
-docker compose --env-file .env -f deploy/docker-compose.yml stop api worker
-docker compose --env-file .env -f deploy/docker-compose.yml exec -T postgres \
-  dropdb -U alarm --maintenance-db=postgres --force alarm
-docker compose --env-file .env -f deploy/docker-compose.yml exec -T postgres \
-  createdb -U alarm --maintenance-db=postgres alarm
-docker compose --env-file .env -f deploy/docker-compose.yml exec -T postgres \
-  pg_restore -U alarm -d alarm --single-transaction --exit-on-error < escalane-<time>.dump
-docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps migration
-docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps api worker
-curl --fail http://127.0.0.1:8080/readyz
+( set -e
+  dump="escalane-<time>.dump"
+  previous="alarm_before_$(date +%Y%m%d%H%M%S)"
+  compose() { docker compose --env-file .env -f deploy/docker-compose.yml "$@"; }
+  compose exec -T postgres pg_restore --list < "$dump" > /dev/null
+  compose exec -T postgres dropdb -U alarm --maintenance-db=postgres --if-exists alarm_restored
+  compose exec -T postgres createdb -U alarm --maintenance-db=postgres alarm_restored
+  compose exec -T postgres \
+    pg_restore -U alarm -d alarm_restored --single-transaction --exit-on-error < "$dump"
+  compose stop api worker
+  compose exec -T postgres psql -U alarm -d postgres --single-transaction -v ON_ERROR_STOP=1 \
+    -c "ALTER DATABASE alarm RENAME TO $previous" \
+    -c "ALTER DATABASE alarm_restored RENAME TO alarm"
+  compose run --rm --no-deps migration
+  compose up -d --wait --no-deps api worker
+  curl --fail http://127.0.0.1:8080/readyz
+  echo "Restored. The previous data is in the database $previous." )
 ```
 
-`dropdb` deletes the current data. If you may still need it, take a backup
-first. After the restore, look at the worklist: alarms from the backup that are
-still open and younger than 24 hours are paged again within a few minutes.
+From `stop` until the end, presses are refused and nobody is paged, so make
+sure that alarms reach people in another way. If a line after `stop` fails,
+start Escalane again with
+`docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps api worker`.
+
+After the restore, open the worklist and look after every open alarm yourself.
+Escalane sends only the pages that the backup does not list as sent, and only
+for alarms younger than 24 hours.
+
+Delete the previous database when you are sure that nobody needs it.
 
 ## Upgrade an installation
 
 1. Take a backup as shown above. A rollback needs it.
-2. Put the image digest into `.env`, so that every later command uses the same
+2. Update the checkout to the tag of the release. The Compose file belongs to
+   the image.
+3. Put the image digest into `.env`, so that every later command uses the same
    image:
 
    ```text
    ESCALANE_IMAGE=ghcr.io/sebastianspicker/escalane@sha256:<digest>
    ```
 
-3. Migrate, then replace the API and the worker:
+4. Only when you come from a version before 0.4.0: the Compose network has fixed
+   addresses now. Behind a reverse proxy on the same host, set
+   `TRUSTED_PROXY_CIDRS=172.30.57.1/32` in `.env`. Then remove the old network.
+   From here on, presses are refused and nobody is paged until step 5 is done:
 
    ```bash
-   docker compose --env-file .env -f deploy/docker-compose.yml pull migration api worker
-   docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait postgres redis
-   docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps migration
-   docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps --force-recreate api worker
-   curl --fail http://127.0.0.1:8080/readyz
+   docker compose --env-file .env -f deploy/docker-compose.yml down
    ```
 
-If the migration fails, leave the existing API and worker in place.
+5. Migrate, then replace the API and the worker. The block ends at the first
+   line that fails:
 
-The Compose network has fixed addresses since version 0.4.0. When you upgrade
-an older installation, run the `down` command from the first section once
-before step 3, without `--volumes`. Compose cannot change the addresses of a
-network that is in use.
+   ```bash
+   ( set -e
+     compose() { docker compose --env-file .env -f deploy/docker-compose.yml "$@"; }
+     compose pull migration api worker
+     compose up -d --wait postgres redis
+     compose run --rm --no-deps migration
+     compose up -d --wait --no-deps --force-recreate api worker
+     curl --fail http://127.0.0.1:8080/readyz )
+   ```
+
+6. Press the button of one device and check that the page arrives.
+
+If the migration fails, the running API and worker stay in place. After step 4
+there are none: put the previous digest into `.env` again and start them with
+`docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps api worker`.
+A failed migration leaves the schema as it was.
 
 ## Roll back an upgrade
 
 An older image does not know newer migrations, so the current image has to undo
-them first. If the release added no migration, skip the `downgrade` line.
+them first. If the release added no migration, skip the `downgrade` line. From
+`stop` until the end, presses are refused and nobody is paged.
 
 ```bash
 docker compose --env-file .env -f deploy/docker-compose.yml stop api worker
@@ -189,7 +218,10 @@ location / {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
-    access_log off;  # paths and queries contain tokens
+    # Paths and queries contain tokens, and the error log would repeat them
+    # whenever the API is down.
+    access_log off;
+    error_log /var/log/nginx/error.log crit;
 }
 ```
 
@@ -201,10 +233,18 @@ but as the gateway of the Compose network, which has a fixed address:
 TRUSTED_PROXY_CIDRS=172.30.57.1/32
 ```
 
-Check it with one press. If the address is wrong, every device gets 403, and
-the API logs `forwarded_header_from_untrusted_peer` with the address to use and
-`ip_not_allowed` with the address it saw. Do not add the gateway to
-`YELK_IP_ALLOWLIST` instead: that would admit every client of the proxy.
+A changed `.env` takes effect only when the containers are created anew:
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps --force-recreate api worker
+```
+
+Check it with one press. If the address is wrong, devices get 403, and the API
+logs `forwarded_header_from_untrusted_peer` with the address to use and
+`ip_not_allowed` with the address it saw. Do not add the gateway, or a range
+that contains it such as `172.16.0.0/12`, to `YELK_IP_ALLOWLIST`: that admits
+every client of the proxy, and the first of these two events is then the only
+sign of it.
 
 If `172.30.57.0/24` is already in use in your network, change the subnet and the
 gateway in `deploy/docker-compose.yml` together with `TRUSTED_PROXY_CIDRS`.
@@ -373,10 +413,15 @@ If a press gets an error, look for these events in the API log:
 | Event | Meaning |
 |---|---|
 | `ip_not_allowed` | The address is not in `YELK_IP_ALLOWLIST`; see the section on reverse proxies |
-| `trigger_device_rejected` | The token is unknown |
+| `trigger_device_rejected` | The press was refused. If the token is known, one of the next two events comes before it |
 | `trigger_device_inactive` | The device is deactivated |
 | `trigger_device_incomplete` | The device has no active person, room or site; `problems` names it |
 | `alarm_create_failed` | PostgreSQL refused the write; the press was tried again for several seconds |
 
-Browser sessions survive a restart of Redis. To sign everybody out, change
-`ADMIN_API_KEY` and restart the API.
+Browser sessions survive a restart of Redis. To sign everybody out, or after the
+key became known to somebody, change `ADMIN_API_KEY` in `.env` and create the
+containers anew. `docker compose restart` keeps the old key:
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps --force-recreate api worker
+```

@@ -37,7 +37,7 @@ test-postgres-smoke:
 	@test -n "$(YELK_IP_ALLOWLIST)" || { echo "YELK_IP_ALLOWLIST is required for the PostgreSQL smoke test." >&2; exit 2; }
 	@DATABASE_URL="$(TEST_POSTGRES_URL)" "$(PYTHON)" -m alembic upgrade head
 	@DATABASE_URL="$(TEST_POSTGRES_URL)" "$(PYTHON)" -m alembic current --check-heads
-	@DATABASE_URL="$(TEST_POSTGRES_URL)" "$(PYTHON)" -c 'import os; from psycopg import connect; url = os.environ["DATABASE_URL"].replace("+asyncpg", "").replace("+psycopg", ""); connection = connect(url); cursor = connection.cursor(); cursor.execute("SELECT to_regclass('"'"'public.alarm_event_outbox'"'"')"); assert cursor.fetchone()[0] == "alarm_event_outbox"; cursor.execute("INSERT INTO sites (id, name) VALUES ('"'"'postgres-smoke'"'"', '"'"'PostgreSQL smoke'"'"') RETURNING id"); assert cursor.fetchone()[0] == "postgres-smoke"; connection.rollback(); cursor.close(); connection.close()'
+	@DATABASE_URL="$(TEST_POSTGRES_URL)" "$(PYTHON)" -c 'import os; from psycopg import connect; url = os.environ["DATABASE_URL"].replace("+asyncpg", "").replace("+psycopg", "").replace("ssl=", "sslmode="); connection = connect(url); cursor = connection.cursor(); cursor.execute("SELECT to_regclass('"'"'public.alarm_event_outbox'"'"')"); assert cursor.fetchone()[0] == "alarm_event_outbox"; cursor.execute("INSERT INTO sites (id, name) VALUES ('"'"'postgres-smoke'"'"', '"'"'PostgreSQL smoke'"'"') RETURNING id"); assert cursor.fetchone()[0] == "postgres-smoke"; connection.rollback(); cursor.close(); connection.close()'
 
 lint:
 	"$(RUFF)" format --check $(CHECK_PATHS)
@@ -108,10 +108,11 @@ docker-down:
 docker-logs:
 	docker compose --env-file .env -f deploy/docker-compose.yml logs -f
 
-# Build first, or the check would pass for whatever image already has this tag.
+# Build first, or the check would pass for an older image. The tag is not escalane:local,
+# because the next `make docker-up` would start the tested checkout as the real stack.
 container-check:
-	docker build --tag escalane:local "$(ROOT_DIR)"
-	bash "$(ROOT_DIR)/scripts/smoke_container.sh" escalane:local
+	docker build --tag escalane:container-check "$(ROOT_DIR)"
+	bash "$(ROOT_DIR)/scripts/smoke_container.sh" escalane:container-check
 
 demo-prepare:
 	"$(PYTHON)" scripts/demo_prepare.py

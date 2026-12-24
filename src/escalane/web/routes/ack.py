@@ -128,6 +128,11 @@ async def _ack_response(
         ),
         status_code=status_code,
     )
+    if alarm.status != AlarmStatus.TRIGGERED and _CSRF_COOKIE_NAME not in request.cookies:
+        # Nothing to press, so no token is needed. A link opened from webmail arrives
+        # without the cookie, and a new one would replace the one that says "yours".
+        persist_requested_locale(request, response)
+        return response
     response.set_cookie(
         key=_CSRF_COOKIE_NAME,
         value=csrf_token,
