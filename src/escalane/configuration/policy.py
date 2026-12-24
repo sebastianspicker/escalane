@@ -216,8 +216,9 @@ def validate_steps(steps: tuple[StepCommand, ...]) -> None:
         for target_id in step.target_ids:
             pair = (step.step_no, target_id)
             if pair in seen_pairs:
-                duplicate_pair = f"step {step.step_no}, target {target_id}"
-                raise ValidationError(f"Duplicate step/target pair: {duplicate_pair}")
+                raise ValidationError(
+                    f"Duplicate step/target pair: step {step.step_no}, target {target_id}"
+                )
             seen_pairs.add(pair)
 
         previous_delay = delays_by_step.setdefault(step.step_no, step.after_seconds)

@@ -24,6 +24,7 @@ from escalane.web.console import (
     session_from_request,
 )
 from escalane.web.deps import get_app_settings, get_redis, get_session
+from escalane.web.problem_texts import problem_text
 
 router = APIRouter()
 
@@ -100,8 +101,8 @@ async def admin_import_submit(
             request_id=getattr(request.state, "request_id", None),
         )
     except ValidationError as exc:
-        return editor(400, error=exc.message)
+        return editor(400, error=problem_text(exc.message, locale))
     except ConflictError as exc:
-        return editor(409, error=exc.message)
+        return editor(409, error=problem_text(exc.message, locale))
     await set_flash(get_redis(request), browser_session, "success", "import_applied")
     return local_redirect(f"/admin/configuration/import?lang={locale}")

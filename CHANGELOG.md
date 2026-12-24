@@ -26,6 +26,8 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 
 ### Added
 
+- German texts for the detailed errors of imports and policies in the console.
+  The API keeps its English messages.
 - Recovery of lost pages. Once a minute the worker compares open alarms of the
   last 24 hours with the policy and sends every page that is due but missing.
 - Worker state in the metrics, in `/healthz/details`, on the system page and

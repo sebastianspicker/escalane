@@ -25,6 +25,7 @@ from escalane.web.i18n import (
     translate,
     translation_context,
 )
+from escalane.web.problem_texts import problem_text
 from escalane.web.templating import render_template
 
 logger = logging.getLogger("escalane")
@@ -38,16 +39,17 @@ _BROWSER_MESSAGES = {
         "de": "Die Sicherheitsprüfung ist fehlgeschlagen. Laden Sie die Seite neu.",
     },
     "session_expired": {
-        "en": "Your session has expired. Sign in again.",
-        "de": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an.",
+        "en": "Your session has expired. New alarms are not shown here until you sign in again.",
+        "de": "Ihre Sitzung ist abgelaufen. Neue Alarme erscheinen hier erst, wenn Sie sich "
+        "wieder anmelden.",
     },
     "session_invalid": {
         "en": "The admin key was changed. Sign in with the new key.",
         "de": "Der Admin-Schlüssel wurde geändert. Melden Sie sich mit dem neuen Schlüssel an.",
     },
     "login_required": {
-        "en": "Sign in to use the operator console.",
-        "de": "Melden Sie sich an, um die Alarmübersicht zu verwenden.",
+        "en": "You are signed out. New alarms are not shown here until you sign in.",
+        "de": "Sie sind abgemeldet. Neue Alarme erscheinen hier erst, wenn Sie sich anmelden.",
     },
     "admin_key_missing": {
         "en": "Sign-in is not set up on this server. ADMIN_API_KEY is missing.",
@@ -223,7 +225,7 @@ def _browser_error_page(
     locale = _error_locale(request)
     message = _browser_message(detail, status_code, locale)
     if reason:
-        message = f"{message} ({reason})"
+        message = f"{message} ({problem_text(reason, locale)})"
     path = request.url.path
     responder = path.startswith("/a/")
     context = {

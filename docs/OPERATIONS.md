@@ -418,6 +418,11 @@ If a press gets an error, look for these events in the API log:
 | `trigger_device_incomplete` | The device has no active person, room or site; `problems` names it |
 | `alarm_create_failed` | PostgreSQL refused the write; the press was tried again for several seconds |
 
+A browser session ends 60 minutes after the last page that somebody opened or
+the last button that somebody pressed. The worklist renewing itself does not
+count, so a screen that nobody touches changes to "Signed out" and shows no
+alarms. Do not rely on such a screen: make sure that pages reach a phone.
+
 Browser sessions survive a restart of Redis. To sign everybody out, or after the
 key became known to somebody, change `ADMIN_API_KEY` in `.env` and create the
 containers anew. `docker compose restart` keeps the old key:
