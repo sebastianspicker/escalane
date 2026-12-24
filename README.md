@@ -76,24 +76,24 @@ or try each screen below.
 
 ### 1. Find an alarm
 
-Filter the worklist by status or severity, search for a room or person, and
-open a row to inspect it. [Try the worklist](https://sebastianspicker.github.io/escalane/).
+The head line says how many alarms wait for someone. Each open alarm shows who
+has been paged, what failed and who is next. [Try the worklist](https://sebastianspicker.github.io/escalane/).
 
-![Demo worklist with status counts, filters, and eight fictional alarms](pages/assets/screenshots/worklist.png)
+![Demo worklist with three waiting alarms, two acknowledged ones, and their escalation](pages/assets/screenshots/worklist.png)
 
 ### 2. Review its history
 
-Read the alarm details and timeline, add a note, or try acknowledging,
-resolving, or cancelling it. [Try alarm detail](https://sebastianspicker.github.io/escalane/alarm.html).
+Follow the escalation and the activity, add a note, or try acknowledging,
+resolving, or cancelling the alarm. [Try alarm detail](https://sebastianspicker.github.io/escalane/alarm.html).
 
-![Demo alarm detail with context, timeline, and lifecycle actions](pages/assets/screenshots/alarm.png)
+![Demo alarm detail with escalation, activity, and actions](pages/assets/screenshots/alarm.png)
 
 ### 3. Acknowledge as a responder
 
-The responder view focuses on confirming receipt, with an optional name and note.
+The responder sees the room first, and one button. Name and note are optional.
 [Try acknowledgement](https://sebastianspicker.github.io/escalane/acknowledge.html).
 
-![Demo responder form showing a fictional alarm and acknowledgement button](pages/assets/screenshots/acknowledge.png)
+![Demo responder page with the room, the person, and one button](pages/assets/screenshots/acknowledge.png)
 
 ### 4. Inspect sample deliveries
 
