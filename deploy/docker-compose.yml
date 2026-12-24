@@ -93,8 +93,13 @@ services:
     env_file:
       - ../.env
     command: ["arq", "escalane.worker.settings.WorkerSettings"]
+    # Docker does not restart an unhealthy container; this makes a dead worker visible.
     healthcheck:
-      disable: true
+      test: ["CMD", "arq", "--check", "escalane.worker.settings.WorkerSettings"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy

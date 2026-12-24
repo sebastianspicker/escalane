@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from escalane import __version__
 from escalane.config.settings import Settings, get_settings
+from escalane.operations.redis_connection import limit_redis_waits
 from escalane.persistence.engine import create_async_engine_from_settings
 from escalane.persistence.session import create_sessionmaker
 from escalane.telemetry.logging import configure_logging
@@ -41,7 +42,9 @@ async def _build_redis(resolved_settings: Settings, injected_redis: Any | None) 
     """Use an injected test pool or create the Redis pool used by API and worker handoff."""
     if injected_redis is not None:
         return injected_redis
-    return await create_pool(RedisSettings.from_dsn(str(resolved_settings.redis_url)))
+    redis = await create_pool(RedisSettings.from_dsn(str(resolved_settings.redis_url)))
+    await limit_redis_waits(redis)
+    return redis
 
 
 async def _close_lifespan_resources(

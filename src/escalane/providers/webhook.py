@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Mapping, Sequence
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,6 +17,10 @@ from escalane.security.url_validation import SSRFError, pin_url_to_address, reda
 
 logger = logging.getLogger("escalane")
 MAX_POOLED_WEBHOOK_ORIGINS = 64
+# A connection can be used again only after its answer was read. The answer itself is of
+# no interest, so reading stops after this much data or time.
+_DRAIN_BYTES = 65_536
+_DRAIN_SECONDS = 0.5
 
 
 @dataclass
@@ -56,9 +60,14 @@ class WebhookClientPool:
 
     @staticmethod
     def _new_client() -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=5.0, trust_env=False, follow_redirects=False)
+        return httpx.AsyncClient(
+            timeout=5.0,
+            trust_env=False,
+            follow_redirects=False,
+            limits=httpx.Limits(keepalive_expiry=60.0),
+        )
 
-    @asynccontextmanager
+    @contextlib.asynccontextmanager
     async def client_for(self, webhook_url: str):
         """Lease an origin-isolated client, using a temporary client at saturation."""
         origin = self._origin(webhook_url)
@@ -155,6 +164,18 @@ def _pinned_request(
     return request_url, request_headers, {"sni_hostname": sni_hostname}
 
 
+async def _drain(response: httpx.Response, budget_ends_at: float) -> None:
+    """Read a small answer to its end; a delivered webhook never fails because of this."""
+    deadline = min(asyncio.get_running_loop().time() + _DRAIN_SECONDS, budget_ends_at - 0.05)
+    received = 0
+    with contextlib.suppress(httpx.HTTPError, httpx.StreamError, TimeoutError):
+        async with asyncio.timeout_at(deadline):
+            async for chunk in response.aiter_raw():
+                received += len(chunk)
+                if received > _DRAIN_BYTES:
+                    return
+
+
 async def post_webhook_bytes_to_validated_addresses(
     webhook_url: str,
     payload_bytes: bytes,
@@ -172,10 +193,14 @@ async def post_webhook_bytes_to_validated_addresses(
     """Post bytes within one total budget, trying only prevalidated pinned addresses.
 
     Retryable transport failures move on to the next address; any other failure
-    stops immediately. The client comes from the pool, else the caller's
-    client, else a one-shot client bounded by ``timeout``.
+    stops immediately. Each connection attempt gets an equal share of the time
+    left, so a silent first address cannot use up the budget. The client comes
+    from the pool, else the caller's client, else a one-shot client bounded by
+    ``timeout``.
     """
     last_error: Exception = SSRFError("Webhook URL has no validated global addresses")
+    clock = asyncio.get_running_loop().time
+    budget_ends_at = clock() + float(timeout)
     async with asyncio.timeout(float(timeout)):
         if client_pool is not None:
             client_context = client_pool.client_for(webhook_url)
@@ -184,7 +209,10 @@ async def post_webhook_bytes_to_validated_addresses(
         else:
             client_context = _temporary_webhook_client(float(timeout))
         async with client_context as http:
-            for address in resolved_addresses:
+            for tried, address in enumerate(resolved_addresses):
+                connect_share = max(0.05, budget_ends_at - clock()) / (
+                    len(resolved_addresses) - tried
+                )
                 request_url, request_headers, extensions = _pinned_request(
                     webhook_url, address, headers, delivery_id
                 )
@@ -194,11 +222,12 @@ async def post_webhook_bytes_to_validated_addresses(
                         request_url,
                         content=payload_bytes,
                         headers=request_headers,
-                        timeout=float(timeout),
+                        timeout=httpx.Timeout(float(timeout), connect=connect_share),
                         extensions=extensions,
                         follow_redirects=False,
                     ) as response:
                         response.raise_for_status()
+                        await _drain(response, budget_ends_at)
                 except Exception as exc:
                     retryable = _is_retryable_transport_error(exc)
                     if retryable or log_permanent_failures:
@@ -218,14 +247,14 @@ async def post_webhook_bytes_to_validated_addresses(
     raise last_error
 
 
-@asynccontextmanager
+@contextlib.asynccontextmanager
 async def _temporary_webhook_client(timeout: float):
     """Provide a one-shot transport outside worker ownership."""
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
         yield client
 
 
-@asynccontextmanager
+@contextlib.asynccontextmanager
 async def _provided_webhook_client(client: httpx.AsyncClient):
     """Adapt a caller-owned client to the pooled transport path."""
     yield client

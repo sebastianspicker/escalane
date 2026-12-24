@@ -14,7 +14,11 @@ from escalane import __version__
 from escalane.config.settings import Settings
 from escalane.operations.queries import historical_metrics, outbox_gauges
 from escalane.operations.readiness import DatabaseProbe, ping_redis, probe_database
-from escalane.operations.worker_snapshot import pool_gauges, read_worker_snapshot
+from escalane.operations.worker_snapshot import (
+    pool_gauges,
+    read_worker_snapshot,
+    read_worker_status,
+)
 from escalane.telemetry.metrics import render_prometheus_metrics
 from escalane.web.deps import get_app_settings, get_redis, get_sessionmaker, require_admin
 
@@ -97,6 +101,13 @@ async def healthz_details(
     redis_status = await _check_redis(request)
     details["dependencies"]["redis"] = redis_status
 
+    worker = await read_worker_status(get_redis(request))
+    details["dependencies"]["worker"] = {
+        "status": "ok" if worker.up else "error",
+        "heartbeat_age_seconds": worker.heartbeat_age_seconds,
+        "queue_overdue_seconds": worker.queue_overdue_seconds,
+    }
+
     details["connectors"]["zammad"] = {
         "enabled": bool(settings.zammad_api_token),
         "base_url": str(settings.zammad_base_url) if settings.zammad_api_token else None,
@@ -109,7 +120,7 @@ async def healthz_details(
         "enabled": settings.is_signal_enabled(),
     }
 
-    all_healthy = db_status["status"] == "ok" and redis_status["status"] == "ok"
+    all_healthy = all(item["status"] == "ok" for item in details["dependencies"].values())
 
     status_code = status.HTTP_200_OK if all_healthy else status.HTTP_503_SERVICE_UNAVAILABLE
     details["status"] = "healthy" if all_healthy else "unhealthy"
@@ -126,14 +137,20 @@ async def metrics(
         alarm_counts, notification_counts = await historical_metrics(session, get_redis(request))
         gauges = await outbox_gauges(session)
     gauges.update(pool_gauges(request.app.state.engine))
-    worker_gauges, worker_histograms = await read_worker_snapshot(get_redis(request))
-    gauges.update(worker_gauges)
+    snapshot = await read_worker_snapshot(get_redis(request))
+    gauges.update(snapshot.gauges)
+    # Computed here and always present: a dead worker cannot report that it is dead.
+    worker = await read_worker_status(get_redis(request), snapshot)
+    gauges["worker_up"] = float(worker.up)
+    if worker.queue_overdue_seconds is not None:
+        gauges["queue_overdue_age_seconds"] = worker.queue_overdue_seconds
 
     content = render_prometheus_metrics(
         alarm_counts=alarm_counts,
         notification_counts=notification_counts,
         gauges=gauges,
-        worker_histograms=worker_histograms,
+        worker_histograms=snapshot.histograms,
+        worker_events=snapshot.events,
     )
     return PlainTextResponse(content=content, media_type="text/plain")
 

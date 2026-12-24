@@ -14,13 +14,30 @@ class SSRFError(ValueError):
     pass
 
 
+_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+# IDNA 2003, which Python implements, maps these letters to other names than browsers do.
+_AMBIGUOUS_IDNA = frozenset("\u00df\u03c2\u200c\u200d")
+
+
 class RetryableSSRFError(SSRFError):
     """Raised when URL policy validation cannot finish due to transient DNS failure."""
 
 
+def _ascii_hostname(hostname: str) -> str:
+    """Return the one spelling used for the allowlist, DNS, the Host header and TLS."""
+    lowered = hostname.lower()
+    if _AMBIGUOUS_IDNA & set(lowered):
+        raise SSRFError(f"Write host '{hostname}' in its xn-- form")
+    try:
+        return lowered.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise SSRFError("URL has an invalid host") from exc
+
+
 def _parse_allowed_hosts(raw_hosts: str) -> frozenset[str]:
     """Normalize the explicit hostname allowlist required for generic webhooks."""
-    return frozenset(host.strip().lower() for host in raw_hosts.split(",") if host.strip())
+    return frozenset(_ascii_hostname(host.strip()) for host in raw_hosts.split(",") if host.strip())
 
 
 def validate_webhook_host_allowed(url: str, allowed_hosts: str) -> None:
@@ -37,7 +54,7 @@ def validate_webhook_host_allowed(url: str, allowed_hosts: str) -> None:
     if not allowed:
         raise SSRFError("WEBHOOK_ALLOWED_HOSTS is empty; generic webhooks are disabled")
 
-    if hostname.lower() not in allowed:
+    if _ascii_hostname(hostname) not in allowed:
         raise SSRFError(f"Webhook host '{hostname}' is not in WEBHOOK_ALLOWED_HOSTS")
 
 
@@ -71,7 +88,7 @@ def _pin_parts(url: str, address: str):
         raise SSRFError("URL has an invalid host, port, or address") from exc
     if not hostname:
         raise SSRFError("URL has no hostname")
-    return parsed, hostname, port, ip
+    return parsed, _ascii_hostname(hostname), port, ip
 
 
 def _host_with_port(host: str, port: int | None, default_port: int) -> str:
@@ -122,7 +139,17 @@ def _validated_hostname(url: str, *, allow_http: bool) -> str:
     hostname = parsed.hostname
     if not hostname:
         raise SSRFError("URL has no hostname")
-    return hostname
+    return _ascii_hostname(hostname)
+
+
+def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Accept global unicast only, also behind the IPv6 forms that wrap an IPv4 address."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip in _NAT64_PREFIX:
+            return _is_public(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip in _IPV4_COMPATIBLE or ip.is_site_local:
+            return False
+    return ip.is_global and not ip.is_multicast
 
 
 def _global_addresses(addr_infos) -> tuple[str, ...]:
@@ -130,7 +157,7 @@ def _global_addresses(addr_infos) -> tuple[str, ...]:
     resolved: list[str] = []
     for _family, _type, _proto, _canonname, sockaddr in addr_infos:
         ip_str = str(sockaddr[0])
-        if not ipaddress.ip_address(ip_str).is_global:
+        if not _is_public(ipaddress.ip_address(ip_str)):
             raise SSRFError(
                 f"URL resolves to a blocked IP range or non-global address (resolved: {ip_str})"
             )

@@ -91,6 +91,12 @@ def record_event(event: str) -> None:
         _events_total[event] += 1
 
 
+def events_snapshot() -> dict[str, int]:
+    """Copy this process's event counters, for the worker to share with the API."""
+    with _lock:
+        return dict(_events_total)
+
+
 def _escape(value: str) -> str:
     """Escape label values for Prometheus's quoted text exposition format."""
     return value.replace("\\", "\\\\").replace('"', '\\"')
@@ -109,6 +115,7 @@ def render_prometheus_metrics(
     notification_counts: list[tuple[str, str, int]],
     gauges: dict[str, float] | None = None,
     worker_histograms: dict | None = None,
+    worker_events: dict[str, int] | None = None,
 ) -> str:
     """Render Prometheus text format metrics.
 
@@ -123,7 +130,7 @@ def render_prometheus_metrics(
     with _lock:
         http_requests_snapshot = dict(_http_requests_total)
         http_duration_snapshot = dict(_http_request_duration_ms_total)
-        events_snapshot = dict(_events_total)
+        events = dict(_events_total)
 
     for (method, route, status_code), value in sorted(http_requests_snapshot.items()):
         labels = _http_labels(method, route, status_code)
@@ -139,8 +146,13 @@ def render_prometheus_metrics(
 
     lines.append("# HELP escalane_events_total Total number of internal events.")
     lines.append("# TYPE escalane_events_total counter")
-    for event, value in sorted(events_snapshot.items()):
+    for event, value in sorted(events.items()):
         lines.append(f'escalane_events_total{{event="{_escape(event)}"}} {value}')
+
+    lines.append("# HELP escalane_worker_events_total Events counted since the worker started.")
+    lines.append("# TYPE escalane_worker_events_total counter")
+    for event, value in sorted((worker_events or {}).items()):
+        lines.append(f'escalane_worker_events_total{{event="{_escape(event)}"}} {value}')
 
     lines.append("# HELP escalane_alarms_by_status Number of alarms by status.")
     lines.append("# TYPE escalane_alarms_by_status gauge")

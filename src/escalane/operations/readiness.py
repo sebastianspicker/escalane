@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 # Keep this value synchronized with the single Alembic head packaged in
 # migrations/versions; the pre-release checks in docs/RELEASING.md verify it.
 EXPECTED_ALEMBIC_HEAD = "0008"
+# A probe that never answers is worse than one that says "down".
+PROBE_TIMEOUT_SECONDS = 3.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,25 +56,21 @@ async def check_schema_version(session: AsyncSession) -> dict[str, Any]:
     return {"status": "ok", "expected": EXPECTED_ALEMBIC_HEAD, "actual": versions[0]}
 
 
-async def database_responds(session: AsyncSession) -> bool:
-    """Run a trivial query on an existing session; database errors propagate."""
-    return (await session.scalar(select(1))) is not None
-
-
 async def probe_database(sessionmaker: async_sessionmaker[AsyncSession]) -> DatabaseProbe:
     """Run a trivial query and the schema-head check in one short session."""
     try:
-        async with sessionmaker() as session:
+        async with asyncio.timeout(PROBE_TIMEOUT_SECONDS), sessionmaker() as session:
             await session.execute(text("SELECT 1"))
             schema = await check_schema_version(session)
     except Exception as error:
-        return DatabaseProbe(reachable=False, error=str(error))
+        return DatabaseProbe(reachable=False, error=str(error) or type(error).__name__)
     return DatabaseProbe(reachable=True, schema=schema)
 
 
 async def ping_redis(redis: Any, probe_key: str) -> None:
     """Round-trip Redis, falling back to a read for clients without ``ping``."""
-    if hasattr(redis, "ping"):
-        await redis.ping()
-    elif hasattr(redis, "get"):
-        await redis.get(probe_key)
+    async with asyncio.timeout(PROBE_TIMEOUT_SECONDS):
+        if hasattr(redis, "ping"):
+            await redis.ping()
+        elif hasattr(redis, "get"):
+            await redis.get(probe_key)

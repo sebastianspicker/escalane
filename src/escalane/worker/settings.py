@@ -11,6 +11,7 @@ from arq.connections import RedisSettings
 from arq.cron import cron
 
 from escalane.config.settings import get_settings
+from escalane.operations.redis_connection import limit_redis_waits
 from escalane.persistence.engine import create_async_engine_from_settings
 from escalane.persistence.session import create_sessionmaker
 from escalane.providers.base import PROVIDER_CALL_TIMEOUT_SECONDS
@@ -49,6 +50,7 @@ async def startup(ctx: WorkerContext) -> None:
     ctx["settings"] = settings
 
     try:
+        await limit_redis_waits(ctx.get("redis"))
         engine = create_async_engine_from_settings(settings)
         ctx["engine"] = engine
         ctx["sessionmaker"] = create_sessionmaker(engine)
@@ -158,6 +160,8 @@ class WorkerSettings:
     max_tries = MAX_DELIVERY_ATTEMPTS
     # After a hard stop, ARQ waits this long before it hands out an interrupted job.
     job_timeout = JOB_TIMEOUT_SECONDS
+    # The container health check (arq --check) reads the record written at this interval.
+    health_check_interval = 30
     functions = [
         alarm_created,
         # No stored result for the two jobs that recovery may queue again: ARQ refuses
