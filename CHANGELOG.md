@@ -41,6 +41,10 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 
 ### Changed
 
+- A press on an active device without an active person, room or site raises an
+  alarm and logs `trigger_device_incomplete`. It used to be refused.
+- Requests without an `X-Admin-Key` are still refused, but no longer count as
+  failed attempts that lock out the correct key.
 - A button press is stored in PostgreSQL before Redis is involved. It is no
   longer lost while Redis is down. A press after the alarm was closed raises a
   new alarm.
@@ -200,9 +204,9 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
   stale data.
 - Applying a configuration import now confirms the import and keeps the
   selected language.
-- The responder link limit now applies per link (10 requests per minute per
-  client address) with a ceiling of 120 per minute per address, so responders
-  behind one NAT or proxy no longer share a single 10-per-minute budget.
+- Valid acknowledgement links count only towards 120 requests per minute per
+  client address, because everybody who was paged gets the same link. Unknown
+  links are limited to 10. Without Redis, the page works and nothing is limited.
 - Outside simulation, `ADMIN_API_KEY` must now have at least 32 characters,
   and five failed `X-Admin-Key` attempts per client address within a minute
   are answered with HTTP 429, matching the console sign-in limit.

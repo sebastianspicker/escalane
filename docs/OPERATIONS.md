@@ -415,7 +415,7 @@ If a press gets an error, look for these events in the API log:
 | `ip_not_allowed` | The address is not in `YELK_IP_ALLOWLIST`; see the section on reverse proxies |
 | `trigger_device_rejected` | The press was refused. If the token is known, one of the next two events comes before it |
 | `trigger_device_inactive` | The device is deactivated |
-| `trigger_device_incomplete` | The device has no active person, room or site; `problems` names it |
+| `trigger_device_incomplete` | The alarm was raised, but the device has no active person, room or site; `problems` names it |
 | `alarm_create_failed` | PostgreSQL refused the write; the press was tried again for several seconds |
 
 A browser session ends 60 minutes after the last page that somebody opened or

@@ -181,7 +181,7 @@ class TriggerService:
         return alarm
 
     async def _alarm_context(self, device: Device) -> tuple[str | None, list[str]]:
-        """Return the site, and what keeps this device from raising an alarm."""
+        """Return the site, and which records of the device are missing or inactive."""
         person = await self._session.get(Person, device.person_id) if device.person_id else None
         room = await self._session.get(Room, device.room_id) if device.room_id else None
         site = await self._session.get(Site, room.site_id) if room else None
@@ -262,15 +262,6 @@ class TriggerService:
             )
             return _StoredAlarm(existing.id, existing.status, is_duplicate=True)
         site_id, problems = await self._alarm_context(device)
-        if problems:
-            # Somebody pressed a real button. The phone gets the same answer as for an
-            # unknown token, so the log is the only place that names the reason.
-            logger.warning(
-                "trigger_device_incomplete",
-                extra={"device_id": device.id, "problems": ", ".join(problems)},
-            )
-            await self._session.rollback()
-            return await self._reject_token(token, client_ip)
         if await self._over_limit(token):
             await self._session.rollback()
             logger.warning(
@@ -290,6 +281,13 @@ class TriggerService:
             event=event,
             request_id=request_id,
         )
+        if problems:
+            # An alarm without a name or room is worth far more than no alarm, but
+            # somebody has to complete the device.
+            logger.warning(
+                "trigger_device_incomplete",
+                extra={"device_id": device.id, "problems": ", ".join(problems)},
+            )
         return _StoredAlarm(alarm.id, alarm.status, is_duplicate=False)
 
     async def _rollback(self) -> None:

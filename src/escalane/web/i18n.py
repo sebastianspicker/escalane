@@ -163,12 +163,12 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "import_rejected": "Nothing was imported",
         "incomplete": "Incomplete",
         "alarm_lacks_person": (
-            "Button presses on this device are refused, because it has no active person. "
-            "Assign one."
+            "No active person is assigned. Alarms from this device name nobody, "
+            "or a deactivated person. Assign an active person."
         ),
         "alarm_lacks_room": (
-            "Button presses on this device are refused, because it has no active room in an "
-            "active site. Assign one."
+            "No active room at an active site is assigned. Alarms from this device name "
+            "no room, or a deactivated one. Assign an active room."
         ),
         "content_hash": "Content hash",
         "preview_import": "Preview import",
@@ -484,12 +484,12 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "import_rejected": "Es wurde nichts importiert",
         "incomplete": "Unvollständig",
         "alarm_lacks_person": (
-            "Tastendrücke an diesem Gerät werden abgewiesen, weil ihm keine aktive Person "
-            "zugeordnet ist. Ordnen Sie eine zu."
+            "Keine aktive Person zugeordnet. Alarme dieses Geräts nennen niemanden oder "
+            "eine deaktivierte Person. Ordnen Sie eine aktive Person zu."
         ),
         "alarm_lacks_room": (
-            "Tastendrücke an diesem Gerät werden abgewiesen, weil ihm kein aktiver Raum an "
-            "einem aktiven Standort zugeordnet ist. Ordnen Sie einen zu."
+            "Kein aktiver Raum an einem aktiven Standort zugeordnet. Alarme dieses Geräts "
+            "nennen keinen oder einen deaktivierten Raum. Ordnen Sie einen aktiven Raum zu."
         ),
         "content_hash": "Inhalts-Hash",
         "preview_import": "Import prüfen",

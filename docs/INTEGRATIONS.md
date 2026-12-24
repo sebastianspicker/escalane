@@ -13,9 +13,9 @@ mode, the request must come from an address in `YELK_IP_ALLOWLIST`. Escalane
 accepts a forwarded client address only when the immediate peer belongs to
 `TRUSTED_PROXY_CIDRS`.
 
-Give each device its own token. A device also needs an active person and an
-active room at an active site; otherwise its presses are refused. Keep admin
-keys separate from device tokens, and never log a trigger URL because it
+Give each device its own token, an active person and an active room at an
+active site. A device without them still raises an alarm, but the alarm names no
+person or room, or a deactivated one. Keep admin keys separate from device tokens, and never log a trigger URL because it
 contains the device credential.
 
 What the phone gets back:
@@ -26,7 +26,7 @@ What the phone gets back:
 | 503 | Yes, but Redis is out of reach. The worker sends the pages as soon as it is back | Restore Redis |
 | 400 | No, the token is missing in the URL | Correct the URL on the phone |
 | 403 | No, the address is not allowed | Check `YELK_IP_ALLOWLIST` and `TRUSTED_PROXY_CIDRS` |
-| 404 | No, the token is unknown, or the device, its person, room or site is inactive or missing | Check the device in the console; the API log names the reason |
+| 404 | No, the token is unknown or the device is inactive | Check the device in the console; the API log names the reason |
 | 429 | No, more new alarms or refused tokens than `RATE_LIMIT_PER_MINUTE` allows | Wait a minute |
 | 500 | No, PostgreSQL did not accept the write for several seconds | Press again; restore PostgreSQL |
 

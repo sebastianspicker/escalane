@@ -83,7 +83,11 @@ async def require_admin(
             detail="Admin key not configured on server",
         )
     await _throttle_admin_key(request, settings, failed=False)
-    if not secrets.compare_digest((x_admin_key or "").encode(), settings.admin_api_key.encode()):
+    if x_admin_key is None:
+        # A probe without a key is a mistake, not a guess. Counting it would lock out
+        # every correct caller behind the same address.
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin key")
+    if not secrets.compare_digest(x_admin_key.encode(), settings.admin_api_key.encode()):
         await _throttle_admin_key(request, settings, failed=True)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin key")
 

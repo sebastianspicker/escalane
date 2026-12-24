@@ -200,7 +200,7 @@ sequenceDiagram
     participant prov as Providers
 
     resp->>api: GET /a/{ack_token}
-    api->>redis: Rate limit per link and per address
+    api->>redis: Rate limit per address
     api->>pg: Find alarm by ack token
     api-->>resp: Page + CSRF cookie
     resp->>api: POST /a/{ack_token} (name, note)
@@ -318,7 +318,7 @@ Where in the code:
 |---|---|
 | `/healthz`, `/readyz` | Public liveness and dependency/schema readiness |
 | `/v1/yealink/alarm` | Per-device token, Redis-backed limits, and source allowlist outside simulation |
-| `/a/{ack_token}` | Bearer capability; responses are marked no-store; per client address and minute 10 requests per link, 10 for unknown links, and 120 in total |
+| `/a/{ack_token}` | Bearer capability; responses are marked no-store; per client address and minute 120 requests, of which 10 for unknown links; not limited while Redis is down |
 | `/v1/alarms`, `/v1/admin`, `/metrics`, `/healthz/details` | Static `X-Admin-Key` comparison |
 | `/admin/*` | Admin-key login exchanged for a one-hour Redis session; mutating forms require CSRF |
 | `/v1/simulation/*` | Admin key and simulation mode; routes return 404 when simulation is disabled |

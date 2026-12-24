@@ -7,6 +7,7 @@ cannot submit it blindly.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -45,21 +46,28 @@ logger = logging.getLogger("escalane")
 # and shadow the per-link cookie when the server parses the Cookie header.
 _CSRF_COOKIE_NAME = "ack_csrf"
 
-_LINK_RATE_MAX = 10
+# Everybody who was paged gets the same link, and people on one network share an address.
+# So a valid link is limited only by the ceiling per address.
 _ADDRESS_RATE_MAX = 120
 _UNKNOWN_LINK_RATE_MAX = 10
 _RATE_WINDOW_SECONDS = 60
+_LIMIT_TIMEOUT_SECONDS = 1.0
 _CSRF_TOKEN = re.compile(r"[0-9a-f]{64}")
 
 
 async def _count_request(request: Request, settings: Settings, limit: int, bucket: str) -> None:
-    """Count one request in a bucket of this client address for the current minute."""
+    """Count one request per address and minute. Redis trouble never blocks a responder."""
     client_ip = get_client_ip(request, settings) or "unknown"
-    count = await increment_with_expiry(
-        get_redis(request),
-        rate_limit_key(f"ack:{client_ip}{bucket}", minute_bucket()),
-        _RATE_WINDOW_SECONDS + 10,
-    )
+    try:
+        async with asyncio.timeout(_LIMIT_TIMEOUT_SECONDS):
+            count = await increment_with_expiry(
+                get_redis(request),
+                rate_limit_key(f"ack:{client_ip}{bucket}", minute_bucket()),
+                _RATE_WINDOW_SECONDS + 10,
+            )
+    except Exception as exc:
+        logger.warning("ack_rate_limit_unavailable", extra={"error": type(exc).__name__})
+        return
     if count > limit:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="ack_rate_limited"
@@ -69,7 +77,7 @@ async def _count_request(request: Request, settings: Settings, limit: int, bucke
 async def _alarm_for_link(
     request: Request, session: AsyncSession, settings: Settings, ack_token: str
 ) -> Alarm:
-    """Resolve a link within the limits: per address, per link, and for guesses at links."""
+    """Resolve a link; only guesses at links count against the small limit."""
     await _count_request(request, settings, _ADDRESS_RATE_MAX, "")
     try:
         alarm = await get_alarm_by_ack_token(session, ack_token)
@@ -78,8 +86,6 @@ async def _alarm_for_link(
     if alarm is None:
         await _count_request(request, settings, _UNKNOWN_LINK_RATE_MAX, ":unknown")
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ack_link_unknown")
-    digest = hashlib.sha256(ack_token.encode()).hexdigest()[:32]
-    await _count_request(request, settings, _LINK_RATE_MAX, f":{digest}")
     request.state.alarm_id = str(alarm.id)
     return alarm
 
