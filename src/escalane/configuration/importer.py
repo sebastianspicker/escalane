@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 from typing import Any
 
 import yaml
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from escalane.config.errors import ConflictError, EscalaneError, ValidationError
@@ -16,6 +17,10 @@ from escalane.config.settings import Settings
 from escalane.configuration.audit import add_admin_audit_event
 from escalane.configuration.seed import SeedSummary, apply_seed
 
+logger = logging.getLogger("escalane")
+_IMPORT_ATTEMPTS = 3
+# PostgreSQL: deadlock_detected and lock_not_available.
+_LOCK_CONFLICTS = frozenset({"40P01", "55P03"})
 _YAML_TYPES = {
     "application/x-yaml",
     "application/yaml",
@@ -145,15 +150,28 @@ async def apply_seed_payload(
     settings: Settings,
     commit: bool = True,
 ) -> SeedSummary:
-    """Apply parsed seed data, or only try it; nothing is stored unless all of it is valid."""
-    try:
-        return await apply_seed(session, data, settings, commit=commit)
-    except IntegrityError as exc:
-        await session.rollback()
-        raise ConflictError("Seed data conflicts with a concurrent or referenced resource") from exc
-    except EscalaneError:
-        await session.rollback()
-        raise
+    """Apply parsed seed data, or only try it; nothing is stored unless all of it is valid.
+
+    An import and a button press lock the same rows in a different order. If PostgreSQL
+    ends the import to let the press through, the import starts again from the top.
+    """
+    for attempt in range(1, _IMPORT_ATTEMPTS + 1):
+        try:
+            return await apply_seed(session, data, settings, commit=commit)
+        except IntegrityError as exc:
+            await session.rollback()
+            raise ConflictError(
+                "Seed data conflicts with a concurrent or referenced resource"
+            ) from exc
+        except DBAPIError as exc:
+            await session.rollback()
+            if getattr(exc.orig, "sqlstate", None) not in _LOCK_CONFLICTS:
+                raise
+            logger.warning("seed_import_lock_conflict", extra={"attempt": attempt})
+        except EscalaneError:
+            await session.rollback()
+            raise
+    raise ConflictError("Seed data was in use by other work. Import it again.")
 
 
 async def apply_seed_import(

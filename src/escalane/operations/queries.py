@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from escalane.persistence.models import Alarm, AlarmEventOutbox, AlarmNotification, AlarmStatus
 
 logger = logging.getLogger("escalane")
+_CACHE_TIMEOUT_SECONDS = 2.0
 
 
 async def get_alarm_counts(session: AsyncSession) -> dict[str, int]:
@@ -45,7 +47,8 @@ async def historical_metrics(
     """Cache only historical aggregates, retaining soft-deleted-alarm semantics."""
     key = "escalane:metrics:history:v1"
     try:
-        raw = await redis.get(key)
+        async with asyncio.timeout(_CACHE_TIMEOUT_SECONDS):
+            raw = await redis.get(key)
         if raw is not None:
             value = json.loads(raw)
             alarms = value["alarms"]
@@ -71,7 +74,9 @@ async def historical_metrics(
     alarms = await get_alarm_counts(session)
     notifications = await get_notification_counts(session)
     try:
-        await redis.set(key, json.dumps({"alarms": alarms, "notifications": notifications}), ex=10)
+        content = json.dumps({"alarms": alarms, "notifications": notifications})
+        async with asyncio.timeout(_CACHE_TIMEOUT_SECONDS):
+            await redis.set(key, content, ex=10)
     except Exception:
         logger.debug("queries_cache_unavailable")
     return alarms, notifications

@@ -18,7 +18,6 @@ from escalane.alarms.enrichment import EnrichedAlarmContext, enrich_alarm_contex
 from escalane.alarms.outbox import EVENT_ALARM_STATE_CHANGED
 from escalane.config.settings import Settings
 from escalane.notifications.delivery import (
-    NotificationAuditError,
     NotificationDeliveryError,
     completed_notification,
     is_retryable_delivery_error,
@@ -80,7 +79,7 @@ async def restore_zammad_ticket_id(session: AsyncSession, alarm: Alarm) -> None:
 
 async def _still_triggered(session: AsyncSession, alarm: Alarm) -> bool:
     """Re-read the alarm: someone may have handled it while a provider was slow."""
-    await session.refresh(alarm, attribute_names=["status", "deleted_at"])
+    await session.refresh(alarm)
     return alarm.status == AlarmStatus.TRIGGERED and alarm.deleted_at is None
 
 
@@ -90,8 +89,6 @@ async def _collect_retryable(
     """Await one delivery and keep its failure, so that the next one still runs."""
     try:
         return await delivery
-    except NotificationAuditError:
-        raise
     except NotificationDeliveryError as exc:
         errors.append(exc)
         return None
@@ -137,6 +134,9 @@ async def _page_step(
             "step_notification_skipped",
             extra={"alarm_id": str(alarm.id), "step_no": step_no, "status": alarm.status.value},
         )
+    if errors:
+        # A failed audit write rolls back, and that makes the loaded alarm unreadable.
+        await session.refresh(alarm)
     if create_ticket and alarm.zammad_ticket_id is None:
         ticket_id = await _collect_retryable(
             errors, notification.handle_zammad_ticket(session, alarm, enriched, ack_url)

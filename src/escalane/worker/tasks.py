@@ -27,6 +27,7 @@ from escalane.notifications import targets as notification_targets
 from escalane.notifications.delivery import NotificationDeliveryError, log_notification
 from escalane.notifications.dispatch import STEP_AUDIT_CHANNEL, NotificationService
 from escalane.notifications.recovery import (
+    finished_steps,
     rearm_stale_acknowledgement_events,
     recover_open_alarm_pages,
 )
@@ -343,6 +344,10 @@ async def alarm_created(ctx: WorkerContext, alarm_id: str) -> None:
         if alarm is None:
             return
         schedule = await notification_targets.get_escalation_schedule(session, "default")
+        if ctx.get("job_try", 1) > 1:
+            # Later steps may have run while this job was waiting for its next try.
+            done = await finished_steps(session, alarm.id)
+            schedule = [(step_no, delay) for step_no, delay in schedule if step_no not in done]
         await _enqueue_escalations(
             ctx["redis"], schedule, alarm_id=alarm_id, created_at=alarm.created_at
         )

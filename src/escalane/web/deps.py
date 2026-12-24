@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
 import secrets
@@ -20,6 +21,7 @@ from escalane.security.ip_allowlist import parse_ip
 logger = logging.getLogger("escalane")
 _ADMIN_KEY_FAILURE_LIMIT = 5
 _ADMIN_KEY_FAILURE_WINDOW_SECONDS = 60
+_THROTTLE_TIMEOUT_SECONDS = 2.0
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -47,10 +49,11 @@ async def _throttle_admin_key(request: Request, settings: Settings, *, failed: b
     failure_key = rate_limit_key(f"admin-api:{get_client_ip(request, settings) or 'unknown'}", 0)
     try:
         redis = get_redis(request)
-        if failed:
-            await increment_with_expiry(redis, failure_key, _ADMIN_KEY_FAILURE_WINDOW_SECONDS)
-            return
-        limited = await _admin_key_failures(redis, failure_key) >= _ADMIN_KEY_FAILURE_LIMIT
+        async with asyncio.timeout(_THROTTLE_TIMEOUT_SECONDS):
+            if failed:
+                await increment_with_expiry(redis, failure_key, _ADMIN_KEY_FAILURE_WINDOW_SECONDS)
+                return
+            limited = await _admin_key_failures(redis, failure_key) >= _ADMIN_KEY_FAILURE_LIMIT
     except Exception as exc:
         logger.warning("admin_key_throttle_unavailable", extra={"error": type(exc).__name__})
         return

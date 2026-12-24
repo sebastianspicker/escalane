@@ -6,7 +6,6 @@ import logging
 from typing import Any, cast
 
 import httpx
-from arq import func
 from arq.connections import RedisSettings
 from arq.cron import cron
 
@@ -167,14 +166,16 @@ class WorkerSettings:
     job_timeout = JOB_TIMEOUT_SECONDS
     # The container health check (arq --check) reads the record written at this interval.
     health_check_interval = 30
+    # ARQ refuses a job ID while a result with that ID exists, which would block a lost
+    # page for an hour. This has to be the worker's own value: ARQ ignores the value of
+    # a single function when a job expires or runs out of tries.
+    keep_result = 0
     functions = [
         alarm_created,
-        # No stored result for the two jobs that recovery may queue again: ARQ refuses
-        # a job ID while its result exists, which would block a lost page for an hour.
-        func(cast(Any, escalate), keep_result=0),
+        escalate,
         alarm_acked,
         alarm_state_changed,
-        func(cast(Any, process_alarm_event), keep_result=0),
+        process_alarm_event,
         recover_incomplete_alarm_events,
     ]
     # No fixed job IDs. With one, ARQ blocks the next runs for a minute after each run,

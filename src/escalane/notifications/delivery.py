@@ -16,7 +16,8 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from escalane.notifications.payloads import NotificationPayload
 from escalane.persistence.models import AlarmNotification
-from escalane.providers.base import ProviderTemporaryError
+from escalane.providers.base import ProviderPermanentError, ProviderTemporaryError
+from escalane.security.url_validation import RetryableSSRFError, SSRFError
 
 logger = logging.getLogger("escalane")
 
@@ -57,7 +58,9 @@ def safe_delivery_error(error: Exception) -> str:
     if isinstance(error, (httpx.TransportError, OSError)):
         cause = _transport_cause(error)
         return f"Downstream provider transport error{f' ({cause})' if cause else ''}"
-    if isinstance(error, (NotificationDeliveryError, ProviderTemporaryError)):
+    if isinstance(
+        error, (NotificationDeliveryError, ProviderTemporaryError, ProviderPermanentError)
+    ):
         return str(error)
     return f"Downstream provider error ({type(error).__name__})"
 
@@ -65,18 +68,15 @@ def safe_delivery_error(error: Exception) -> str:
 def is_retryable_delivery_error(error: Exception) -> bool:
     """Return whether the worker should retry an externally visible delivery.
 
-    Providers can safely be retried only for ambiguous transport failures and
-    the HTTP statuses documented as transient.  All other provider responses
-    are durable failures: they are audited but must not make ARQ repeat an
-    already-rejected request.
+    Only a clear refusal is final: an HTTP status that is not documented as transient,
+    or an address or setting that cannot work. Anything unforeseen, such as an error
+    page from a proxy, is tried again. A page too many is better than no page.
     """
-    if isinstance(error, (NotificationDeliveryError, ProviderTemporaryError)):
-        return True
-    if isinstance(error, (httpx.TransportError, OSError)):
-        return True
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code in {408, 425, 429} or error.response.status_code >= 500
-    return False
+    if isinstance(error, RetryableSSRFError):
+        return True
+    return not isinstance(error, (ProviderPermanentError, SSRFError, httpx.InvalidURL))
 
 
 def notification_delivery_id(

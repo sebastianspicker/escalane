@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import secrets
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -112,8 +113,10 @@ class TriggerService:
     the alarm and its outbox events are committed, and the worker publishes them.
     """
 
-    _STORE_ATTEMPTS = 3
-    _STORE_RETRY_SECONDS = 0.1
+    # The phone does not repeat a press, so the attempts outlast a quick database restart.
+    _STORE_RETRY_WAITS = (0.1, 0.4, 1.0, 2.0, 3.0)
+    # No further attempt after this time; each one may itself wait for a connection.
+    _STORE_DEADLINE_SECONDS = 15.0
     _PUBLISH_TIMEOUT_SECONDS = 3.0
     _PENDING_CHECKS = 5
     _PENDING_CHECK_SECONDS = 0.1
@@ -353,7 +356,8 @@ class TriggerService:
         if not token.strip():
             return TriggerResult.error(400, "Token is required")
 
-        for attempt in range(1, self._STORE_ATTEMPTS + 1):
+        started = time.monotonic()
+        for attempt, wait in enumerate((*self._STORE_RETRY_WAITS, None), start=1):
             try:
                 stored = await self._store_press(
                     token,
@@ -369,10 +373,10 @@ class TriggerService:
                     "alarm_create_failed",
                     extra={"token_hash": _hash_token_for_logging(token), "attempt": attempt},
                 )
-                if attempt < self._STORE_ATTEMPTS:
-                    await asyncio.sleep(self._STORE_RETRY_SECONDS * attempt)
-        else:
-            return TriggerResult.error(500, "Alarm creation failed")
+                late = time.monotonic() - started > self._STORE_DEADLINE_SECONDS
+                if wait is None or late:
+                    return TriggerResult.error(500, "Alarm creation failed")
+                await asyncio.sleep(wait)
 
         if isinstance(stored, TriggerResult):
             return stored

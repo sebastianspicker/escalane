@@ -70,12 +70,13 @@ async def lock_active_referenced_parents(
     """Lock and validate parents before an active child write.
 
     A parent deactivation uses ``FOR UPDATE`` before counting dependants. Child
-    writers acquire the same lock before they insert or update an active Room
-    or Device. On PostgreSQL this makes the two transactions serialize: the
-    child either commits first and is counted, or observes the inactive parent
-    after deactivation commits and fails with a controlled conflict. SQLite
-    treats ``FOR UPDATE`` as a no-op, so it can only cover the inactive-parent
-    response path deterministically.
+    writers lock the parent ``FOR NO KEY UPDATE`` before they insert or update an
+    active Room or Device. The two locks exclude each other, so on PostgreSQL the
+    transactions serialize: the child either commits first and is counted, or
+    observes the inactive parent after deactivation commits and fails with a
+    controlled conflict. A button press only takes the weaker foreign key lock
+    and never waits for a child writer. SQLite ignores row locks, so it can only
+    cover the inactive-parent response path deterministically.
     """
     if not values.get("active", True):
         return
@@ -89,7 +90,9 @@ async def lock_active_referenced_parents(
         parent_id = values.get(field)
         if parent_id is None:
             continue
-        parent = await session.scalar(select(model).where(model.id == parent_id).with_for_update())
+        parent = await session.scalar(
+            select(model).where(model.id == parent_id).with_for_update(key_share=True)
+        )
         if parent is None or not parent.active:
             raise ConflictError(
                 f"Active resource cannot reference an inactive or missing parent "

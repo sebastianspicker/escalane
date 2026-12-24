@@ -13,6 +13,10 @@ import httpx
 PROVIDER_CALL_TIMEOUT_SECONDS = 30.0
 
 
+class ProviderPermanentError(RuntimeError):
+    """A provider or its settings cannot do this; trying again would not help."""
+
+
 class ProviderTemporaryError(RuntimeError):
     """A provider rejected a call for a reason that may pass, so it can be retried."""
 
@@ -110,7 +114,7 @@ class BaseConnector:
             TimeoutError: If the whole call exceeds PROVIDER_CALL_TIMEOUT_SECONDS
         """
         if not self.enabled():
-            raise RuntimeError("Connector is not enabled")
+            raise ProviderPermanentError("Connector is not enabled")
 
         url = f"{self._cfg.base_url}{path}"
         merged_headers = {**self._headers(), **(headers or {})}

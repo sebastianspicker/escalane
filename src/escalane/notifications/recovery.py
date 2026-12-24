@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -64,6 +65,50 @@ async def _enabled_targets_by_step(
     return steps
 
 
+async def _attempts(
+    session: AsyncSession, alarm_ids: Sequence[uuid.UUID], steps: Iterable[int]
+) -> tuple[dict[tuple[uuid.UUID, str], set[str]], dict[tuple[uuid.UUID, str], datetime]]:
+    """Return the finished targets and the time of the last attempt per alarm and step."""
+    finished: dict[tuple[uuid.UUID, str], set[str]] = defaultdict(set)
+    last_attempt: dict[tuple[uuid.UUID, str], datetime] = {}
+    for alarm_id, key, target_id, result, attempted_at in (
+        await session.execute(
+            select(
+                AlarmNotification.alarm_id,
+                AlarmNotification.logical_delivery_key,
+                AlarmNotification.target_id,
+                AlarmNotification.result,
+                func.max(AlarmNotification.created_at),
+            )
+            .where(
+                AlarmNotification.alarm_id.in_(alarm_ids),
+                AlarmNotification.logical_delivery_key.in_([f"step:{no}" for no in steps]),
+            )
+            .group_by(
+                AlarmNotification.alarm_id,
+                AlarmNotification.logical_delivery_key,
+                AlarmNotification.target_id,
+                AlarmNotification.result,
+            )
+        )
+    ).all():
+        identity = (alarm_id, key)
+        if target_id is not None and result in _FINAL_RESULTS:
+            finished[identity].add(target_id)
+        attempted_at = _aware(attempted_at)
+        last_attempt[identity] = max(last_attempt.get(identity, attempted_at), attempted_at)
+    return finished, last_attempt
+
+
+async def finished_steps(
+    session: AsyncSession, alarm_id: uuid.UUID, *, policy_id: str = "default"
+) -> set[int]:
+    """Return the steps of one alarm that have nobody left to page."""
+    steps = await _enabled_targets_by_step(session, policy_id)
+    finished, _ = await _attempts(session, [alarm_id], steps)
+    return {no for no, (_, targets) in steps.items() if targets <= finished[alarm_id, f"step:{no}"]}
+
+
 async def recover_open_alarm_pages(
     session: AsyncSession, *, policy_id: str = "default", now: datetime | None = None
 ) -> list[PendingEscalation]:
@@ -95,34 +140,7 @@ async def recover_open_alarm_pages(
         await session.commit()
         return []
 
-    finished: dict[tuple[uuid.UUID, str], set[str]] = defaultdict(set)
-    last_attempt: dict[tuple[uuid.UUID, str], datetime] = {}
-    for alarm_id, key, target_id, result, attempted_at in (
-        await session.execute(
-            select(
-                AlarmNotification.alarm_id,
-                AlarmNotification.logical_delivery_key,
-                AlarmNotification.target_id,
-                AlarmNotification.result,
-                func.max(AlarmNotification.created_at),
-            )
-            .where(
-                AlarmNotification.alarm_id.in_([alarm_id for alarm_id, _ in alarms]),
-                AlarmNotification.logical_delivery_key.in_([f"step:{no}" for no in steps]),
-            )
-            .group_by(
-                AlarmNotification.alarm_id,
-                AlarmNotification.logical_delivery_key,
-                AlarmNotification.target_id,
-                AlarmNotification.result,
-            )
-        )
-    ).all():
-        identity = (alarm_id, key)
-        if target_id is not None and result in _FINAL_RESULTS:
-            finished[identity].add(target_id)
-        attempted_at = _aware(attempted_at)
-        last_attempt[identity] = max(last_attempt.get(identity, attempted_at), attempted_at)
+    finished, last_attempt = await _attempts(session, [alarm_id for alarm_id, _ in alarms], steps)
 
     first_pages: list[uuid.UUID] = []
     escalations: list[PendingEscalation] = []

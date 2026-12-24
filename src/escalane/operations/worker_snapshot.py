@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -14,6 +15,8 @@ from escalane.telemetry.metrics import BUCKETS, events_snapshot, latency_snapsho
 logger = logging.getLogger("escalane")
 WORKER_SNAPSHOT_KEY = "escalane:metrics:worker"
 WORKER_SNAPSHOT_TTL = 45
+# A Redis that hangs must not keep a metrics scrape or a health page waiting.
+_READ_TIMEOUT_SECONDS = 2.0
 _HEARTBEAT = "worker_heartbeat_timestamp_seconds"
 _EVENT_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
@@ -74,7 +77,8 @@ async def read_worker_status(redis: Any, snapshot: WorkerSnapshot | None = None)
         snapshot = await read_worker_snapshot(redis)
     heartbeat = snapshot.gauges.get(_HEARTBEAT)
     try:
-        overdue = await _overdue_queue_age(redis)
+        async with asyncio.timeout(_READ_TIMEOUT_SECONDS):
+            overdue = await _overdue_queue_age(redis)
     except Exception:
         overdue = None
     return WorkerStatus(
@@ -118,7 +122,8 @@ def _valid_events(value: Any) -> dict[str, int]:
 
 async def read_worker_snapshot(redis: Any) -> WorkerSnapshot:
     try:
-        raw = await redis.get(WORKER_SNAPSHOT_KEY)
+        async with asyncio.timeout(_READ_TIMEOUT_SECONDS):
+            raw = await redis.get(WORKER_SNAPSHOT_KEY)
         if raw is None or len(raw) > 16384:
             return _NO_SNAPSHOT
         value = json.loads(raw)

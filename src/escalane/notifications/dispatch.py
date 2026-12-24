@@ -27,12 +27,13 @@ from escalane.notifications import (
 )
 from escalane.notifications.formatting import format_alarm_message
 from escalane.notifications.payloads import NotificationPayload
+from escalane.notifications.targets import PageTarget
 from escalane.notifications.webhooks import (
     WebhookAddresses,
     WebhookDnsFailure,
     resolve_webhook_addresses,
 )
-from escalane.persistence.models import Alarm, EscalationTarget
+from escalane.persistence.models import Alarm
 from escalane.providers.base import SignalGroupProvider, SmsProvider, ZammadTicketProvider
 from escalane.providers.webhook import WebhookClientPool, post_webhook_bytes_to_validated_addresses
 from escalane.security.url_validation import redact_url_for_logging
@@ -46,7 +47,7 @@ DeliveryStage = Literal["all", "direct", "email"]
 STEP_AUDIT_CHANNEL = "none"
 
 
-def _in_stage(target: EscalationTarget, stage: DeliveryStage) -> bool:
+def _in_stage(target: PageTarget, stage: DeliveryStage) -> bool:
     return stage == "all" or (target.channel == "email") == (stage == "email")
 
 
@@ -113,9 +114,9 @@ class NotificationService:
 
         targets = await notification_targets.get_escalation_targets(session, policy_id, step_no)
 
-        pending: list[EscalationTarget] = []
+        pending: list[PageTarget] = []
         for target in targets:
-            if not target.enabled or not _in_stage(target, stage):
+            if not _in_stage(target, stage):
                 continue
             if await notification_delivery.completed_notification(
                 session,
@@ -148,7 +149,10 @@ class NotificationService:
                 return_exceptions=True,
             )
             for target, delivered in zip(group, results, strict=True):
-                if isinstance(delivered, BaseException):
+                if isinstance(delivered, notification_delivery.NotificationAuditError):
+                    # Sent, perhaps, but not on record. The others have had their turn.
+                    delivered = False
+                elif isinstance(delivered, BaseException):
                     raise delivered
                 if not delivered:
                     failed_targets.append(str(target.id))
@@ -163,7 +167,7 @@ class NotificationService:
         self,
         session: AsyncSession,
         alarm: Alarm,
-        target: EscalationTarget,
+        target: PageTarget,
         payload: NotificationPayload,
         settings: Settings,
     ) -> bool:
@@ -175,7 +179,7 @@ class NotificationService:
         except Exception as exc:
             logger.exception(
                 "notification_target_failed",
-                extra={"alarm_id": str(alarm.id), "target_id": str(target.id)},
+                extra={"alarm_id": payload["alarm_id"], "target_id": target.id},
             )
             return await self._record_channel_failure(session, target, payload, exc)
 
@@ -259,7 +263,7 @@ class NotificationService:
         self,
         session: AsyncSession,
         alarm: Alarm,
-        target: EscalationTarget,
+        target: PageTarget,
         payload: NotificationPayload,
         settings: Settings,
     ) -> bool:
@@ -298,7 +302,7 @@ class NotificationService:
         self,
         session: AsyncSession,
         alarm: Alarm,
-        target: EscalationTarget,
+        target: PageTarget,
         payload: NotificationPayload,
     ) -> bool:
         """Email the target address through an article on the alarm's Zammad ticket.
@@ -363,7 +367,7 @@ class NotificationService:
     async def _send_via_signal(
         self,
         session: AsyncSession,
-        target: EscalationTarget,
+        target: PageTarget,
         message: str,
         payload: NotificationPayload,
     ) -> bool:
@@ -388,7 +392,7 @@ class NotificationService:
     async def _send_via_sendxms(
         self,
         session: AsyncSession,
-        target: EscalationTarget,
+        target: PageTarget,
         message: str,
         payload: NotificationPayload,
     ) -> bool:
@@ -413,7 +417,7 @@ class NotificationService:
     async def _send_with_client(
         self,
         session: AsyncSession,
-        target: EscalationTarget,
+        target: PageTarget,
         payload: NotificationPayload,
         *,
         enabled: bool,
@@ -445,7 +449,7 @@ class NotificationService:
     async def _send_webhook_notifications(
         self,
         session: AsyncSession,
-        target: EscalationTarget,
+        target: PageTarget,
         payload: NotificationPayload,
         settings: Settings,
     ) -> bool:
@@ -508,7 +512,7 @@ class NotificationService:
     async def _resolve_webhook_addresses(
         self,
         session: AsyncSession,
-        target: EscalationTarget,
+        target: PageTarget,
         payload: NotificationPayload,
         webhook_url: str,
         settings: Settings,
@@ -542,7 +546,7 @@ class NotificationService:
     async def _log_notification_result(
         self,
         session: AsyncSession,
-        target: EscalationTarget,
+        target: PageTarget,
         payload: NotificationPayload,
         result: str,
         error: str | None = None,
@@ -573,7 +577,7 @@ class NotificationService:
     async def _record_channel_failure(
         self,
         session: AsyncSession,
-        target: EscalationTarget,
+        target: PageTarget,
         payload: NotificationPayload,
         exception: Exception,
         *,

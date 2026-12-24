@@ -3,32 +3,46 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from escalane.persistence.models import EscalationStep, EscalationTarget
 
 logger = logging.getLogger("escalane")
 
 
+@dataclass(frozen=True, slots=True)
+class PageTarget:
+    """One address to page.
+
+    These are plain values on purpose. Several targets are paged at once over one
+    database session, and a failed write there makes every loaded row unreadable.
+    """
+
+    id: str
+    channel: str
+    address: str
+
+
 async def get_escalation_targets(
     session: AsyncSession,
     policy_id: str,
     step_no: int,
-) -> list[EscalationTarget]:
+) -> list[PageTarget]:
     """Fetch enabled escalation targets for a policy step."""
-    steps = (
-        await session.scalars(
-            select(EscalationStep)
-            .options(selectinload(EscalationStep.target))
-            .where(EscalationStep.policy_id == policy_id)
-            .where(EscalationStep.step_no == step_no)
-            .order_by(EscalationStep.target_id)
+    rows = await session.execute(
+        select(EscalationTarget.id, EscalationTarget.channel, EscalationTarget.address)
+        .join(EscalationStep, EscalationStep.target_id == EscalationTarget.id)
+        .where(
+            EscalationStep.policy_id == policy_id,
+            EscalationStep.step_no == step_no,
+            EscalationTarget.enabled.is_(True),
         )
-    ).all()
-    return [step.target for step in steps if step.target is not None and step.target.enabled]
+        .order_by(EscalationTarget.id)
+    )
+    return [PageTarget(*row) for row in rows.all()]
 
 
 async def get_escalation_schedule(
