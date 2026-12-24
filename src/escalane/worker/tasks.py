@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Callable, Coroutine
+from datetime import UTC, datetime
 from functools import wraps
 from typing import Any, NoReturn, Protocol, TypedDict
 
 import httpx
 from arq import Retry
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from escalane.alarms.lifecycle import load_alarm
@@ -23,9 +24,12 @@ from escalane.alarms.outbox import (
 )
 from escalane.config.settings import Settings
 from escalane.notifications import targets as notification_targets
-from escalane.notifications.delivery import NotificationDeliveryError
-from escalane.notifications.dispatch import NotificationService
-from escalane.notifications.recovery import rearm_stale_acknowledgement_events
+from escalane.notifications.delivery import NotificationDeliveryError, log_notification
+from escalane.notifications.dispatch import STEP_AUDIT_CHANNEL, NotificationService
+from escalane.notifications.recovery import (
+    rearm_stale_acknowledgement_events,
+    recover_open_alarm_pages,
+)
 from escalane.notifications.workflows import (
     deliver_acknowledgement_note,
     deliver_escalation_step,
@@ -42,6 +46,11 @@ from escalane.telemetry.metrics import record_event
 logger = logging.getLogger("escalane")
 # About six minutes of retries: waits double from 1 s and are capped at 60 s.
 MAX_DELIVERY_ATTEMPTS = 12
+# ARQ ends a job at its timeout and never retries it, so each task stops itself a
+# little earlier. One run needs at most three provider calls in a row, 30 s each.
+JOB_TIMEOUT_SECONDS = 150
+_TASK_DEADLINE_SECONDS = 135
+_MAX_RECOVERY_SECONDS = 100
 WorkerTask = Callable[..., Coroutine[Any, Any, None]]
 
 
@@ -85,18 +94,40 @@ async def _load_active_alarm(
     return alarm
 
 
+async def _enqueue_escalation(
+    redis: JobEnqueuer, alarm_id: str, step_no: int, delay_seconds: int
+) -> bool:
+    """Queue one step under its fixed ID; False when that job is already waiting."""
+    job = await redis.enqueue_job(
+        "escalate",
+        alarm_id,
+        step_no,
+        _defer_by=delay_seconds,
+        _job_id=f"escalate:{alarm_id}:{step_no}",
+    )
+    return job is not None
+
+
+def _seconds_since(created_at: datetime | None) -> float:
+    if created_at is None:
+        return 0.0
+    aware = created_at if created_at.tzinfo else created_at.replace(tzinfo=UTC)
+    return max(0.0, (datetime.now(UTC) - aware).total_seconds())
+
+
 async def _enqueue_escalations(
-    redis: JobEnqueuer, schedule: list[tuple[int, int]], *, alarm_id: str
+    redis: JobEnqueuer,
+    schedule: list[tuple[int, int]],
+    *,
+    alarm_id: str,
+    created_at: datetime | None,
 ) -> None:
-    """Queue deterministic escalation jobs before external notification effects."""
+    """Queue every step before anything is sent, counted from the time of the alarm."""
+    age = _seconds_since(created_at)
     for step_no, after_seconds in schedule:
         try:
-            await redis.enqueue_job(
-                "escalate",
-                alarm_id,
-                step_no,
-                _defer_by=int(after_seconds),
-                _job_id=f"escalate:{alarm_id}:{step_no}",
+            await _enqueue_escalation(
+                redis, alarm_id, step_no, max(0, round(int(after_seconds) - age))
             )
         except Exception as exc:
             raise NotificationDeliveryError("Escalation scheduling failed") from exc
@@ -142,29 +173,72 @@ def _raise_delivery_retry(
 
 
 def _retry_delivery_errors(operation: str) -> Callable[[WorkerTask], WorkerTask]:
-    """Translate transient delivery and database failures at ARQ task boundaries."""
+    """Give every failure of a delivery task the same bounded number of retries.
+
+    ARQ drops a job for good on any exception except ``Retry``. A page must not
+    depend on whether somebody foresaw the exception type: a database restart alone
+    raises several that SQLAlchemy does not wrap.
+    """
 
     def decorate(task: WorkerTask) -> WorkerTask:
         """Wrap one worker task without changing its externally registered identity."""
 
         @wraps(task)
         async def wrapped(ctx: WorkerContext, alarm_id: str, *args: Any, **kwargs: Any) -> None:
-            """Retry transient failures while preserving explicit terminal failures."""
+            """Retry failures and leave a durable trace when the tries are used up."""
             try:
-                await task(ctx, alarm_id, *args, **kwargs)
-            except _RecordedDeliveryFailure:
-                raise
-            except (NotificationDeliveryError, SQLAlchemyError) as exc:
-                _raise_delivery_retry(
-                    ctx,
-                    operation=operation,
-                    alarm_id=alarm_id,
-                    cause=exc,
+                try:
+                    async with asyncio.timeout(_TASK_DEADLINE_SECONDS):
+                        await task(ctx, alarm_id, *args, **kwargs)
+                except Retry, _RecordedDeliveryFailure:
+                    raise
+                except Exception as exc:
+                    if not isinstance(exc, NotificationDeliveryError):
+                        logger.exception(
+                            "worker_task_failed",
+                            extra={"alarm_id": alarm_id, "operation": operation},
+                        )
+                    _raise_delivery_retry(ctx, operation=operation, alarm_id=alarm_id, cause=exc)
+            except _RecordedDeliveryFailure as failure:
+                step_no = {"alarm_created": 0, "escalate": args[0] if args else None}.get(operation)
+                await _record_exhausted_delivery(
+                    ctx, alarm_id, operation=operation, step_no=step_no, error=failure
                 )
+                raise
 
         return wrapped
 
     return decorate
+
+
+async def _record_exhausted_delivery(
+    ctx: WorkerContext,
+    alarm_id: str,
+    *,
+    operation: str,
+    step_no: int | None,
+    error: _RecordedDeliveryFailure,
+) -> None:
+    """Show in the alarm timeline and in the metrics that the retries have ended."""
+    payload: dict[str, Any] = {"operation": operation}
+    if step_no is not None:
+        payload["step_no"] = step_no
+    try:
+        async with ctx["sessionmaker"]() as session:
+            await log_notification(
+                session,
+                alarm_id=uuid.UUID(alarm_id),
+                channel=STEP_AUDIT_CHANNEL,
+                target_id=None,
+                payload=payload,
+                result="exhausted",
+                error=str(error),
+            )
+    except Exception:
+        logger.exception(
+            "exhausted_delivery_record_failed",
+            extra={"alarm_id": alarm_id, "operation": operation},
+        )
 
 
 async def _record_terminal_acknowledgement_failure(
@@ -179,7 +253,7 @@ async def _record_terminal_acknowledgement_failure(
                 event_type=EVENT_ALARM_ACKNOWLEDGED,
                 error=str(error),
             )
-    except SQLAlchemyError:
+    except Exception:
         logger.exception(
             "alarm_acknowledgement_failure_record_failed", extra={"alarm_id": alarm_id}
         )
@@ -230,7 +304,10 @@ async def process_alarm_event(ctx: WorkerContext, payload: dict[str, Any]) -> No
         await _process_acknowledged_event(ctx, str(alarm_id), payload)
     elif event_type == EVENT_ALARM_STATE_CHANGED:
         state = payload.get("new_state", "")
-        await alarm_state_changed(ctx, str(alarm_id), str(state))
+        occurred_at = payload.get("occurred_at")
+        await alarm_state_changed(
+            ctx, str(alarm_id), str(state), str(occurred_at) if occurred_at else None
+        )
     else:
         logger.warning(
             "process_alarm_event_unknown_type",
@@ -266,7 +343,9 @@ async def alarm_created(ctx: WorkerContext, alarm_id: str) -> None:
         if alarm is None:
             return
         schedule = await notification_targets.get_escalation_schedule(session, "default")
-        await _enqueue_escalations(ctx["redis"], schedule, alarm_id=alarm_id)
+        await _enqueue_escalations(
+            ctx["redis"], schedule, alarm_id=alarm_id, created_at=alarm.created_at
+        )
         error = await deliver_new_alarm(
             session,
             alarm,
@@ -345,13 +424,16 @@ async def alarm_acked(
 
 
 @_retry_delivery_errors("alarm_state_changed")
-async def alarm_state_changed(ctx: WorkerContext, alarm_id: str, state: str) -> None:
+async def alarm_state_changed(
+    ctx: WorkerContext, alarm_id: str, state: str, occurred_at: str | None = None
+) -> None:
     """Send state-change webhook callbacks with retry and audit logging.
 
     Args:
         ctx: Worker context with settings, sessionmaker and HTTP client
         alarm_id: UUID string of the alarm
         state: New alarm state value
+        occurred_at: ISO time of the state change; absent in jobs queued by older versions
     """
     settings = ctx["settings"]
     if not settings.is_webhook_enabled():
@@ -370,6 +452,7 @@ async def alarm_state_changed(ctx: WorkerContext, alarm_id: str, state: str) -> 
                 settings=settings,
                 http=ctx["http"],
                 webhook_client_pool=ctx.get("webhook_pool"),
+                occurred_at=occurred_at,
             )
         except RetryableSSRFError as exc:
             _raise_delivery_retry(
@@ -385,13 +468,30 @@ async def alarm_state_changed(ctx: WorkerContext, alarm_id: str, state: str) -> 
             )
 
 
+async def _requeue_lost_pages(ctx: WorkerContext) -> None:
+    """Rebuild lost paging work; a failure here must not hold back pending events."""
+    try:
+        async with ctx["sessionmaker"]() as session:
+            pending = await recover_open_alarm_pages(session)
+        for step in pending:
+            alarm_id = str(step.alarm_id)
+            if await _enqueue_escalation(ctx["redis"], alarm_id, step.step_no, step.delay_seconds):
+                logger.warning(
+                    "lost_escalation_requeued",
+                    extra={"alarm_id": alarm_id, "step_no": step.step_no},
+                )
+    except Exception:
+        logger.exception("open_alarm_page_recovery_failed")
+
+
 async def recover_incomplete_alarm_events(ctx: WorkerContext) -> None:
-    """Rearm stale ACK work and publish pending durable lifecycle events."""
+    """Rebuild lost pages, rearm stale ACK work, and publish pending lifecycle events."""
     sessionmaker = ctx["sessionmaker"]
     redis = ctx["redis"]
     settings = ctx["settings"]
 
     try:
+        await _requeue_lost_pages(ctx)
         async with sessionmaker() as session:
             zammad = ctx.get("zammad")
             if zammad is not None and zammad.enabled():
@@ -407,7 +507,7 @@ async def recover_incomplete_alarm_events(ctx: WorkerContext) -> None:
                 logger=logger,
                 limit=settings.recovery_event_limit,
                 batch_size=settings.outbox_batch_size,
-                budget_seconds=settings.recovery_budget_seconds,
+                budget_seconds=min(settings.recovery_budget_seconds, _MAX_RECOVERY_SECONDS),
             )
             if published:
                 logger.info("alarm_event_outbox_recovered", extra={"published": published})

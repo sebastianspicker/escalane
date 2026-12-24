@@ -7,6 +7,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import event
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from escalane.telemetry.connection_pool import instrument_engine
@@ -15,6 +16,19 @@ logger = logging.getLogger("escalane")
 
 if TYPE_CHECKING:
     from escalane.config.settings import Settings
+
+
+# A hung server must end in an error that callers can report or retry. Without these,
+# asyncpg waits for an answer without end.
+_ASYNCPG_CONNECT_ARGS: dict[str, Any] = {
+    "timeout": 5,
+    "command_timeout": 15,
+    "server_settings": {"lock_timeout": "10000"},
+}
+
+
+def _connect_args(database_url: str) -> dict[str, Any]:
+    return _ASYNCPG_CONNECT_ARGS if make_url(database_url).drivername.endswith("asyncpg") else {}
 
 
 def create_async_engine_from_url(
@@ -34,6 +48,7 @@ def create_async_engine_from_url(
         max_overflow=max_overflow,
         pool_timeout=pool_timeout,
         pool_recycle=pool_recycle,
+        connect_args=_connect_args(database_url),
     )
 
     instrument_engine(engine)

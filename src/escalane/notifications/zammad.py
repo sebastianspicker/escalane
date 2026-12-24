@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
 from typing import Any
+from weakref import WeakValueDictionary
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +17,9 @@ from escalane.providers.base import ZammadTicketProvider
 from escalane.telemetry.metrics import observe_latency
 
 logger = logging.getLogger("escalane")
+# The first page and a due escalation step can want the ticket at the same moment.
+# Both run in the one worker process, so a local lock is enough.
+_ticket_locks: WeakValueDictionary[uuid.UUID, asyncio.Lock] = WeakValueDictionary()
 
 
 async def create_ticket(
@@ -23,7 +28,19 @@ async def create_ticket(
     zammad: ZammadTicketProvider,
     ticket_payload: dict[str, Any],
 ) -> int | None:
-    """Create a ticket once a terminal audited outcome is absent."""
+    """Create at most one ticket per alarm and return its ID."""
+    lock = _ticket_locks.setdefault(alarm.id, asyncio.Lock())
+    async with lock:
+        return await _create_ticket(session, alarm, zammad, ticket_payload)
+
+
+async def _create_ticket(
+    session: AsyncSession,
+    alarm: Alarm,
+    zammad: ZammadTicketProvider,
+    ticket_payload: dict[str, Any],
+) -> int | None:
+    """Create a ticket unless a terminal outcome is already on record."""
     prior = await notification_delivery.completed_notification(
         session,
         alarm_id=alarm.id,

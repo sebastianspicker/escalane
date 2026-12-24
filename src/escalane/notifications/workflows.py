@@ -7,7 +7,7 @@ import hmac
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,7 +27,7 @@ from escalane.notifications.delivery import (
     safe_delivery_error,
     successful_notification,
 )
-from escalane.notifications.dispatch import NotificationService
+from escalane.notifications.dispatch import DeliveryStage, NotificationService
 from escalane.notifications.webhooks import (
     WebhookDnsFailure,
     WebhookRejected,
@@ -78,6 +78,79 @@ async def restore_zammad_ticket_id(session: AsyncSession, alarm: Alarm) -> None:
         await session.commit()
 
 
+async def _still_triggered(session: AsyncSession, alarm: Alarm) -> bool:
+    """Re-read the alarm: someone may have handled it while a provider was slow."""
+    await session.refresh(alarm, attribute_names=["status", "deleted_at"])
+    return alarm.status == AlarmStatus.TRIGGERED and alarm.deleted_at is None
+
+
+async def _collect_retryable(
+    errors: list[NotificationDeliveryError], delivery: Awaitable[Any]
+) -> Any:
+    """Await one delivery and keep its failure, so that the next one still runs."""
+    try:
+        return await delivery
+    except NotificationAuditError:
+        raise
+    except NotificationDeliveryError as exc:
+        errors.append(exc)
+        return None
+
+
+async def _page_step(
+    session: AsyncSession,
+    alarm: Alarm,
+    *,
+    notification: NotificationService,
+    enriched: EnrichedAlarmContext,
+    step_no: int,
+    ack_url: str | None,
+    settings: Settings,
+    create_ticket: bool,
+) -> list[NotificationDeliveryError]:
+    """Page one step: direct channels first, then the ticket, then email.
+
+    People come before the ticket system, so a slow Zammad cannot delay a page.
+    The ticket is still created for an alarm that has been handled meanwhile.
+    """
+    errors: list[NotificationDeliveryError] = []
+
+    async def send(stage: DeliveryStage) -> None:
+        await _collect_retryable(
+            errors,
+            notification.send(
+                session=session,
+                alarm=alarm,
+                enriched=enriched,
+                step_no=step_no,
+                ack_url=ack_url,
+                settings=settings,
+                stage=stage,
+            ),
+        )
+
+    paging = await _still_triggered(session, alarm)
+    if paging:
+        await send("direct")
+    else:
+        logger.info(
+            "step_notification_skipped",
+            extra={"alarm_id": str(alarm.id), "step_no": step_no, "status": alarm.status.value},
+        )
+    if create_ticket and alarm.zammad_ticket_id is None:
+        ticket_id = await _collect_retryable(
+            errors, notification.handle_zammad_ticket(session, alarm, enriched, ack_url)
+        )
+        if ticket_id:
+            alarm.zammad_ticket_id = ticket_id
+            await session.commit()
+    if paging and await _still_triggered(session, alarm):
+        await send("email")
+        if not errors:
+            await notification.record_unreached_step(session, alarm.id, step_no)
+    return errors
+
+
 async def deliver_initial_notifications(
     session: AsyncSession,
     alarm: Alarm,
@@ -87,37 +160,17 @@ async def deliver_initial_notifications(
     ack_url: str | None,
     settings: Settings,
 ) -> NotificationDeliveryError | None:
-    """Attempt ticket creation and stage-zero fan-out without masking either failure."""
-    errors: list[NotificationDeliveryError] = []
-    if alarm.zammad_ticket_id is None:
-        try:
-            ticket_id = await notification.handle_zammad_ticket(session, alarm, enriched, ack_url)
-        except NotificationAuditError:
-            raise
-        except NotificationDeliveryError as exc:
-            errors.append(exc)
-        else:
-            if ticket_id:
-                alarm.zammad_ticket_id = ticket_id
-                await session.commit()
-    if alarm.status != AlarmStatus.TRIGGERED:
-        # Like escalation steps, stop paging once someone has handled the alarm.
-        logger.info(
-            "initial_notification_skipped",
-            extra={"alarm_id": str(alarm.id), "status": alarm.status.value},
-        )
-        return errors[0] if errors else None
-    try:
-        await notification.send(
-            session=session,
-            alarm=alarm,
-            enriched=enriched,
-            step_no=0,
-            ack_url=ack_url,
-            settings=settings,
-        )
-    except NotificationDeliveryError as exc:
-        errors.append(exc)
+    """Page step zero and create the ticket without masking either failure."""
+    errors = await _page_step(
+        session,
+        alarm,
+        notification=notification,
+        enriched=enriched,
+        step_no=0,
+        ack_url=ack_url,
+        settings=settings,
+        create_ticket=True,
+    )
     return errors[0] if errors else None
 
 
@@ -161,31 +214,20 @@ async def deliver_escalation_step(
     Raises:
         NotificationDeliveryError: A target delivery must be retried.
     """
-    if alarm.status != AlarmStatus.TRIGGERED:
-        logger.info(
-            "escalation_skipped",
-            extra={
-                "alarm_id": alarm_id,
-                "step_no": step_no,
-                "status": alarm.status.value,
-            },
-        )
-        return
-
     enriched = await enrich_alarm_context(session, alarm)
     ack_url = ack_url_for_alarm(alarm, settings, alarm_id=alarm_id)
-    await notification.send(
-        session=session,
-        alarm=alarm,
+    errors = await _page_step(
+        session,
+        alarm,
+        notification=notification,
         enriched=enriched,
         step_no=step_no,
         ack_url=ack_url,
         settings=settings,
+        create_ticket=False,
     )
-    logger.info(
-        "escalation_completed",
-        extra={"alarm_id": alarm_id, "step_no": step_no},
-    )
+    if errors:
+        raise errors[0]
 
 
 async def deliver_acknowledgement_note(
@@ -203,6 +245,16 @@ async def deliver_acknowledgement_note(
         return None
 
     if not alarm.zammad_ticket_id:
+        rejected = await completed_notification(
+            session,
+            alarm_id=alarm.id,
+            channel="zammad",
+            target_id=None,
+            payload_matches={"action": "create_ticket"},
+        )
+        if rejected is not None and rejected.result == "permanent_error":
+            logger.warning("ack_note_without_ticket", extra={"alarm_id": alarm_id})
+            return None
         logger.warning(
             "ack_no_zammad_ticket",
             extra={
@@ -290,13 +342,18 @@ async def _validated_state_webhook_addresses(
     return resolution.addresses
 
 
-def _state_webhook_payload(alarm: Alarm, state: str) -> dict[str, Any]:
-    """Build a timestamped state-change webhook payload."""
+def _state_webhook_payload(alarm: Alarm, state: str, occurred_at: str | None) -> dict[str, Any]:
+    """Build a state-change payload.
+
+    ``timestamp`` is the time of sending. Callbacks are retried one by one and can
+    arrive out of order, so receivers order them by ``occurred_at``.
+    """
     return {
         "event": EVENT_ALARM_STATE_CHANGED,
         "alarm_id": str(alarm.id),
         "state": state,
         "timestamp": datetime.now(UTC).isoformat(),
+        **({"occurred_at": occurred_at} if occurred_at else {}),
         "created_at": alarm.created_at.isoformat() if alarm.created_at else None,
         "acked_at": alarm.acked_at.isoformat() if alarm.acked_at else None,
         "resolved_at": alarm.resolved_at.isoformat() if alarm.resolved_at else None,
@@ -391,6 +448,7 @@ async def deliver_state_webhook(
     settings: Settings,
     http: httpx.AsyncClient | None,
     webhook_client_pool: WebhookClientPool | None = None,
+    occurred_at: str | None = None,
 ) -> None:
     """Send one durable state transition callback unless it already succeeded.
 
@@ -418,7 +476,9 @@ async def deliver_state_webhook(
     )
     if resolved_addresses is None:
         return
-    payload_bytes = json.dumps(_state_webhook_payload(alarm, state), separators=(",", ":")).encode()
+    payload_bytes = json.dumps(
+        _state_webhook_payload(alarm, state, occurred_at), separators=(",", ":")
+    ).encode()
     delivery_id = notification_delivery_id(
         alarm_id=alarm.id,
         channel="webhook",

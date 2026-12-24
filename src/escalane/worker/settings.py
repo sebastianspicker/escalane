@@ -13,6 +13,7 @@ from arq.cron import cron
 from escalane.config.settings import get_settings
 from escalane.persistence.engine import create_async_engine_from_settings
 from escalane.persistence.session import create_sessionmaker
+from escalane.providers.base import PROVIDER_CALL_TIMEOUT_SECONDS
 from escalane.providers.mock import (
     MockNotificationStore,
     MockSendXmsClient,
@@ -25,6 +26,7 @@ from escalane.providers.webhook import WebhookClientPool
 from escalane.providers.zammad import ZammadClient, ZammadConfig
 from escalane.telemetry.logging import configure_logging
 from escalane.worker.tasks import (
+    JOB_TIMEOUT_SECONDS,
     MAX_DELIVERY_ATTEMPTS,
     WorkerContext,
     alarm_acked,
@@ -52,7 +54,9 @@ async def startup(ctx: WorkerContext) -> None:
         ctx["sessionmaker"] = create_sessionmaker(engine)
         ctx["webhook_pool"] = WebhookClientPool()
 
-        http = httpx.AsyncClient(timeout=httpx.Timeout(10.0), trust_env=False)
+        http = httpx.AsyncClient(
+            timeout=httpx.Timeout(PROVIDER_CALL_TIMEOUT_SECONDS, connect=5.0), trust_env=False
+        )
         ctx["http"] = http
 
         if settings.simulation_enabled:
@@ -152,28 +156,30 @@ class WorkerSettings:
     on_startup = startup
     on_shutdown = shutdown
     max_tries = MAX_DELIVERY_ATTEMPTS
+    # After a hard stop, ARQ waits this long before it hands out an interrupted job.
+    job_timeout = JOB_TIMEOUT_SECONDS
     functions = [
         alarm_created,
-        escalate,
+        # No stored result for the two jobs that recovery may queue again: ARQ refuses
+        # a job ID while its result exists, which would block a lost page for an hour.
+        func(cast(Any, escalate), keep_result=0),
         alarm_acked,
         alarm_state_changed,
-        # No stored result: ARQ refuses a job ID while its result exists, which would
-        # silently drop a re-armed acknowledgement event for an hour.
         func(cast(Any, process_alarm_event), keep_result=0),
         recover_incomplete_alarm_events,
     ]
+    # No fixed job IDs. With one, ARQ blocks the next runs for a minute after each run,
+    # and for an hour after an interrupted one. By default each run has its own ID.
     cron_jobs = [
         cron(
             cast(Any, recover_incomplete_alarm_events),
             minute=set(range(60)),
             second=0,
             run_at_startup=True,
-            job_id="recover-incomplete-alarm-events",
         ),
         cron(
             cast(Any, publish_worker_heartbeat),
             second={0, 15, 30, 45},
             run_at_startup=False,
-            job_id="publish-worker-heartbeat",
         ),
     ]

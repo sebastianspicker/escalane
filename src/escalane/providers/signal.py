@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from escalane.providers.base import BaseConnector, BaseConnectorConfig
+from escalane.providers.base import BaseConnector, BaseConnectorConfig, ProviderTemporaryError
 
 
 @dataclass(frozen=True)
@@ -56,7 +56,9 @@ class SignalClient(BaseConnector):
             group_id: Target group ID (uses default if not specified)
 
         Raises:
-            httpx.HTTPStatusError: If the API request fails
+            ProviderTemporaryError: The bridge answered HTTP 400. It uses that status for
+                every signal-cli error, including a lost connection to the Signal servers.
+            httpx.HTTPStatusError: If the API request fails with another status
         """
         gid = group_id or self._signal_cfg.target_group_id
         payload = {
@@ -64,4 +66,9 @@ class SignalClient(BaseConnector):
             "number": self._signal_cfg.sender_number,
             "recipients": [gid],
         }
-        await self._post(self._signal_cfg.send_path, json=payload)
+        try:
+            await self._post(self._signal_cfg.send_path, json=payload)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != httpx.codes.BAD_REQUEST:
+                raise
+            raise ProviderTemporaryError("Signal bridge returned HTTP 400") from exc

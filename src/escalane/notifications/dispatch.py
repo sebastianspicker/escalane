@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +39,15 @@ from escalane.security.url_validation import redact_url_for_logging
 from escalane.telemetry.metrics import observe_latency, record_event
 
 logger = logging.getLogger("escalane")
+
+# Email needs the alarm's Zammad ticket, so it follows the channels that page directly.
+DeliveryStage = Literal["all", "direct", "email"]
+# Audit channel for outcomes that concern a whole step instead of one target.
+STEP_AUDIT_CHANNEL = "none"
+
+
+def _in_stage(target: EscalationTarget, stage: DeliveryStage) -> bool:
+    return stage == "all" or (target.channel == "email") == (stage == "email")
 
 
 def _target_webhook_body(payload: NotificationPayload) -> bytes:
@@ -72,6 +82,9 @@ class NotificationService:
         self._sendxms = sendxms
         self._signal = signal
         self._webhook_pool = webhook_pool
+        # Targets are paged at the same time but share one database session.
+        self._session_lock = asyncio.Lock()
+        self._ticket_failure: notification_delivery.NotificationDeliveryError | None = None
 
     async def send(
         self,
@@ -83,8 +96,14 @@ class NotificationService:
         ack_url: str | None,
         settings: Settings,
         policy_id: str = "default",
+        stage: DeliveryStage = "all",
     ) -> None:
-        """Build payload, fetch escalation targets, dispatch to each enabled channel."""
+        """Page every open target of one step, each independently of the others.
+
+        Raises:
+            NotificationDeliveryError: At least one target must be retried. Every
+                target has had its turn before this is raised.
+        """
         payload = self._build_notification_payload(
             alarm=alarm,
             enriched=enriched,
@@ -94,9 +113,9 @@ class NotificationService:
 
         targets = await notification_targets.get_escalation_targets(session, policy_id, step_no)
 
-        failed_targets: list[str] = []
+        pending: list[EscalationTarget] = []
         for target in targets:
-            if not target.enabled:
+            if not target.enabled or not _in_stage(target, stage):
                 continue
             if await notification_delivery.completed_notification(
                 session,
@@ -114,15 +133,82 @@ class NotificationService:
                     },
                 )
                 continue
-            delivered = await self._send_to_channel(session, alarm, target, payload, settings)
-            if not delivered:
-                failed_targets.append(str(target.id))
+            pending.append(target)
+
+        failed_targets: list[str] = []
+        for group in (
+            [target for target in pending if target.channel != "email"],
+            [target for target in pending if target.channel == "email"],
+        ):
+            results = await asyncio.gather(
+                *(
+                    self._deliver_to_target(session, alarm, target, payload, settings)
+                    for target in group
+                ),
+                return_exceptions=True,
+            )
+            for target, delivered in zip(group, results, strict=True):
+                if isinstance(delivered, BaseException):
+                    raise delivered
+                if not delivered:
+                    failed_targets.append(str(target.id))
 
         if failed_targets:
             record_event("notification_delivery_error")
             raise notification_delivery.NotificationDeliveryError(
                 "Notification delivery failed for targets: " + ", ".join(failed_targets)
             )
+
+    async def _deliver_to_target(
+        self,
+        session: AsyncSession,
+        alarm: Alarm,
+        target: EscalationTarget,
+        payload: NotificationPayload,
+        settings: Settings,
+    ) -> bool:
+        """Contain any failure of one target so that the others are still paged."""
+        try:
+            return await self._send_to_channel(session, alarm, target, payload, settings)
+        except notification_delivery.NotificationAuditError:
+            raise
+        except Exception as exc:
+            logger.exception(
+                "notification_target_failed",
+                extra={"alarm_id": str(alarm.id), "target_id": str(target.id)},
+            )
+            return await self._record_channel_failure(session, target, payload, exc)
+
+    async def record_unreached_step(
+        self, session: AsyncSession, alarm_id: uuid.UUID, step_no: int
+    ) -> None:
+        """Leave a visible trace, once, when a finished step reached no target at all."""
+        if await notification_delivery.step_reached_someone(
+            session, alarm_id=alarm_id, step_no=step_no
+        ):
+            return
+        if await notification_delivery.completed_notification(
+            session,
+            alarm_id=alarm_id,
+            channel=STEP_AUDIT_CHANNEL,
+            target_id=None,
+            payload_matches={"step_no": step_no},
+        ):
+            return
+        logger.error(
+            "escalation_step_reached_nobody",
+            extra={"alarm_id": str(alarm_id), "step_no": step_no},
+        )
+        record_event("escalation_step_reached_nobody")
+        await notification_delivery.log_notification(
+            session,
+            alarm_id=alarm_id,
+            channel=STEP_AUDIT_CHANNEL,
+            target_id=None,
+            payload={"step_no": step_no},
+            result="permanent_error",
+            error="No escalation target was reached in this step",
+        )
 
     def _build_notification_payload(
         self,
@@ -147,8 +233,8 @@ class NotificationService:
         """
         body = format_alarm_message(
             alarm_id=str(alarm.id),
-            person=str(enriched["person_name"]),
-            room=str(enriched["room_label"]),
+            person=enriched["person_name"] or notification_payloads.UNKNOWN_CONTEXT,
+            room=enriched["room_label"] or notification_payloads.UNKNOWN_CONTEXT,
             site=str(enriched.get("site_name")) if enriched.get("site_name") else None,
             created_at=alarm.created_at,
             ack_url=ack_url,
@@ -239,31 +325,27 @@ class NotificationService:
             )
             return True
 
-        ticket_id = alarm.zammad_ticket_id
+        try:
+            async with self._session_lock:
+                ticket_id = alarm.zammad_ticket_id or await self._create_ticket_once(
+                    session, alarm, payload
+                )
+        except notification_delivery.NotificationAuditError:
+            raise
+        except notification_delivery.NotificationDeliveryError as exc:
+            return await self._record_channel_failure(
+                session,
+                target,
+                payload,
+                exc,
+                error="Zammad ticket for the alarm is not available yet",
+            )
         if ticket_id is None:
-            try:
-                ticket_id = await notification_zammad.create_ticket(
-                    session,
-                    alarm,
-                    self._zammad,
-                    notification_payloads.build_zammad_ticket_payload(payload, self._zammad.config),
-                )
-            except notification_delivery.NotificationAuditError:
-                raise
-            except notification_delivery.NotificationDeliveryError as exc:
-                return await self._record_channel_failure(
-                    session,
-                    target,
-                    payload,
-                    exc,
-                    error="Zammad ticket for the alarm is not available yet",
-                )
-            if ticket_id is None:
-                await self._log_notification_result(
-                    session, target, payload, "permanent_error", "Alarm has no Zammad ticket"
-                )
-                return True
-            alarm.zammad_ticket_id = ticket_id
+            await self._log_notification_result(
+                session, target, payload, "permanent_error", "Alarm has no Zammad ticket"
+            )
+            return True
+        alarm.zammad_ticket_id = ticket_id
 
         email_ticket_id = ticket_id
         return await self._send_with_client(
@@ -477,15 +559,16 @@ class NotificationService:
             result: Result status ("ok", "error", or "skipped")
             error: Detail for an error or skipped result
         """
-        await notification_delivery.log_notification(
-            session,
-            alarm_id=uuid.UUID(payload["alarm_id"]),
-            channel=target.channel,
-            target_id=str(target.id),
-            payload=payload,
-            result=result,
-            error=error,
-        )
+        async with self._session_lock:
+            await notification_delivery.log_notification(
+                session,
+                alarm_id=uuid.UUID(payload["alarm_id"]),
+                channel=target.channel,
+                target_id=str(target.id),
+                payload=payload,
+                result=result,
+                error=error,
+            )
 
     async def _record_channel_failure(
         self,
@@ -520,12 +603,26 @@ class NotificationService:
         if not self._zammad.enabled():
             return None
         payload = self._build_notification_payload(alarm, enriched, step_no=0, ack_url=ack_url)
-        return await notification_zammad.create_ticket(
-            session,
-            alarm,
-            self._zammad,
-            notification_payloads.build_zammad_ticket_payload(payload, self._zammad.config),
-        )
+        return await self._create_ticket_once(session, alarm, payload)
+
+    async def _create_ticket_once(
+        self, session: AsyncSession, alarm: Alarm, payload: NotificationPayload
+    ) -> int | None:
+        """Ask Zammad for the ticket at most once per run; a slow Zammad must not add up."""
+        if self._ticket_failure is not None:
+            raise self._ticket_failure
+        try:
+            return await notification_zammad.create_ticket(
+                session,
+                alarm,
+                self._zammad,
+                notification_payloads.build_zammad_ticket_payload(payload, self._zammad.config),
+            )
+        except notification_delivery.NotificationAuditError:
+            raise
+        except notification_delivery.NotificationDeliveryError as exc:
+            self._ticket_failure = exc
+            raise
 
     def zammad_enabled(self) -> bool:
         """Return whether ticket notes can be delivered to Zammad."""

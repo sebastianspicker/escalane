@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx
+
+# Total time for one provider call, response body included. httpx timeouts only
+# limit each connect, read and write, so a slowly dripping answer would not end.
+PROVIDER_CALL_TIMEOUT_SECONDS = 30.0
+
+
+class ProviderTemporaryError(RuntimeError):
+    """A provider rejected a call for a reason that may pass, so it can be retried."""
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,7 @@ class BaseConnector:
         Raises:
             httpx.HTTPStatusError: If the response status is not successful
             httpx.RequestError: If the request fails
+            TimeoutError: If the whole call exceeds PROVIDER_CALL_TIMEOUT_SECONDS
         """
         if not self.enabled():
             raise RuntimeError("Connector is not enabled")
@@ -105,12 +115,13 @@ class BaseConnector:
         url = f"{self._cfg.base_url}{path}"
         merged_headers = {**self._headers(), **(headers or {})}
 
-        response = await self._http.request(
-            method,
-            url,
-            json=json,
-            headers=merged_headers,
-        )
+        async with asyncio.timeout(PROVIDER_CALL_TIMEOUT_SECONDS):
+            response = await self._http.request(
+                method,
+                url,
+                json=json,
+                headers=merged_headers,
+            )
         response.raise_for_status()
         return response
 
@@ -159,6 +170,10 @@ class ZammadTicketConfig(Protocol):
     @property
     def group(self) -> str:
         """Return the default ticket group."""
+
+    @property
+    def priority_id_p0(self) -> int:
+        """Return the provider priority for critical alarms."""
 
     @property
     def state_id_new(self) -> int:

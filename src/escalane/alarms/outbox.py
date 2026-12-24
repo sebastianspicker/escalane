@@ -36,6 +36,14 @@ def new_outbox_event(
     )
 
 
+def _occurred_at(event: AlarmEventOutbox) -> str | None:
+    """Return when the state changed; SQLite rows come back without their UTC zone."""
+    created_at = event.created_at
+    if created_at is None:
+        return None
+    return (created_at if created_at.tzinfo else created_at.replace(tzinfo=UTC)).isoformat()
+
+
 def _worker_payload(event: AlarmEventOutbox) -> tuple[dict[str, str | None], str]:
     """Map one durable event to the stable worker payload and its success metric."""
     payload = event.payload or {}
@@ -67,6 +75,7 @@ def _worker_payload(event: AlarmEventOutbox) -> tuple[dict[str, str | None], str
                 **common,
                 "old_state": str(old_state) if old_state else "unknown",
                 "new_state": str(new_state),
+                "occurred_at": _occurred_at(event),
             },
             "alarm_state_changed_enqueued",
         )

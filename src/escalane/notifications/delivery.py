@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+import socket
+import ssl
 import uuid
 from typing import Any, cast
 
@@ -14,6 +16,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from escalane.notifications.payloads import NotificationPayload
 from escalane.persistence.models import AlarmNotification
+from escalane.providers.base import ProviderTemporaryError
 
 logger = logging.getLogger("escalane")
 
@@ -31,15 +34,30 @@ class NotificationAuditError(NotificationDeliveryError):
     """A retryable failure to persist or read a notification delivery record."""
 
 
+def _transport_cause(error: BaseException) -> str | None:
+    """Name the usual transport failures by type; provider text is never included."""
+    seen: BaseException | None = error
+    while seen is not None:
+        if isinstance(seen, ssl.SSLCertVerificationError):
+            return "TLS certificate rejected"
+        if isinstance(seen, socket.gaierror):
+            return "host name not found"
+        if isinstance(seen, ConnectionRefusedError):
+            return "connection refused"
+        seen = seen.__cause__ or seen.__context__
+    return None
+
+
 def safe_delivery_error(error: Exception) -> str:
     """Return bounded provider diagnostics without persisting request secrets."""
     if isinstance(error, httpx.HTTPStatusError):
         return f"Downstream provider returned HTTP {error.response.status_code}"
-    if isinstance(error, httpx.TimeoutException):
+    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
         return "Downstream provider request timed out"
     if isinstance(error, (httpx.TransportError, OSError)):
-        return "Downstream provider transport error"
-    if isinstance(error, NotificationDeliveryError):
+        cause = _transport_cause(error)
+        return f"Downstream provider transport error{f' ({cause})' if cause else ''}"
+    if isinstance(error, (NotificationDeliveryError, ProviderTemporaryError)):
         return str(error)
     return f"Downstream provider error ({type(error).__name__})"
 
@@ -52,7 +70,7 @@ def is_retryable_delivery_error(error: Exception) -> bool:
     are durable failures: they are audited but must not make ARQ repeat an
     already-rejected request.
     """
-    if isinstance(error, NotificationDeliveryError):
+    if isinstance(error, (NotificationDeliveryError, ProviderTemporaryError)):
         return True
     if isinstance(error, (httpx.TransportError, OSError)):
         return True
@@ -252,6 +270,20 @@ async def successful_notification(
         payload_matches=payload_matches,
         results=("ok",),
     )
+
+
+async def step_reached_someone(session: AsyncSession, *, alarm_id: uuid.UUID, step_no: int) -> bool:
+    """Return whether any target of one step has a delivery that a provider accepted."""
+    accepted = await session.scalar(
+        select(AlarmNotification.id)
+        .where(
+            AlarmNotification.alarm_id == alarm_id,
+            AlarmNotification.logical_delivery_key == f"step:{step_no}",
+            AlarmNotification.result == "ok",
+        )
+        .limit(1)
+    )
+    return accepted is not None
 
 
 async def completed_notification(
