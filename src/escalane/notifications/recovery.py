@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from escalane.alarms.outbox import EVENT_ALARM_ACKNOWLEDGED, EVENT_ALARM_CREATED
+from escalane.alarms.progress import PAGE_RECOVERY_MAX_AGE
 from escalane.persistence.models import (
     Alarm,
     AlarmEventOutbox,
@@ -24,8 +25,6 @@ from escalane.persistence.models import (
 
 ACK_EVENT_REPLAY_STALE_SECONDS = 600
 ACK_EVENT_REPLAY_MAX_AGE = timedelta(days=7)
-# Lost pages are rebuilt for alarms up to this age; older ones need a person to look.
-PAGE_RECOVERY_MAX_AGE = timedelta(hours=24)
 # The regular job gets this long before a due page counts as lost.
 PAGE_RECOVERY_GRACE = timedelta(minutes=2)
 # Waiting time after a failed round. It grows with the age of the alarm.

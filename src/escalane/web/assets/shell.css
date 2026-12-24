@@ -231,6 +231,12 @@ main:focus {
     z-index: 30;
   }
 
+  /* Both would otherwise slide under the bar. */
+  .js-ready .polling-notice,
+  .js-ready .action-panel {
+    top: 4.25rem;
+  }
+
   .js-ready .admin-nav {
     flex: none;
     margin-left: auto;
@@ -288,6 +294,10 @@ main:focus {
 
 /* Too narrow for one line. The label stays, because simulated alarms page nobody. */
 @media (width <= 23rem) {
+  .js-ready .polling-notice {
+    top: 6.5rem;
+  }
+
   .environment-label {
     order: 3;
     flex: 1 1 100%;

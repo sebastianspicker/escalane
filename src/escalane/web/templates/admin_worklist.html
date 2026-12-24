@@ -71,24 +71,25 @@
      this one does nothing. A disabled one would not help: for a checkbox, Chrome goes on to
      the next button, and that would acknowledge an alarm. #}
   <button type="submit" formmethod="dialog" formnovalidate hidden></button>
-  <div data-live="list" data-revision="{{ revision }}" data-stale-after="{{ stale_after }}">
+  <div data-live="list" data-revision="{{ revision }}" data-stale-in="{{ stale_in }}">
     {% for section in sections %}
     {% if section.rows or filters.status or (section.status == 'triggered' and (filters.search or filters.severity)) %}
     <section class="alarm-section" aria-labelledby="section-{{ section.status }}">
-      <h2 id="section-{{ section.status }}"><span class="section-count count-{{ section.status }}">{{ section.rows|length }}{% if section.all_url %}+{% endif %}</span> {{ t('section_' ~ section.status) }}</h2>
+      <h2 id="section-{{ section.status }}">{% if section.count %}<span class="section-count count-{{ section.status }}">{{ section.count }}</span>{% endif %} {{ t('section_' ~ section.status) }}</h2>
       {% if section.rows %}
       <ul class="alarm-list">
         {% for alarm in section.rows %}
+        {% set name = (alarm.room if alarm.room != '-' else t('room_unknown')) ~ ', ' ~ (alarm.person if alarm.person != '-' else t('person_unknown') ~ ', ' ~ alarm.short_id) %}
         <li class="alarm-row" data-drawer-url="/admin/alarms/{{ alarm.id }}/drawer?lang={{ locale }}">
-          <label class="cell-select"><input type="checkbox" name="alarm_id" value="{{ alarm.id }}"><span class="visually-hidden">{{ t('select_alarm', id=alarm.room ~ ', ' ~ alarm.person) }}</span></label>
+          <label class="cell-select"><input type="checkbox" name="alarm_id" value="{{ alarm.id }}"><span class="visually-hidden">{{ t('select_alarm', id=name) }}</span></label>
           <div class="cell-where">{{ whereabouts(alarm, 'h3', t, url=alarm.detail_url) }}</div>
           <div class="cell-lane">{{ lane(alarm.lane, t) }}</div>
           <p class="cell-wait"><time datetime="{{ alarm.created_at_iso }}" data-relative>{{ alarm.created_at }}</time><span>{{ t('since') }} <time datetime="{{ alarm.created_at_iso }}" data-clock>{{ alarm.created_at_iso[11:16] }} UTC</time></span><span class="severity severity-{{ alarm.severity|lower }}">{{ alarm.severity }}</span></p>
-          <div class="cell-action">{% if alarm.status == 'triggered' %}<button class="button button-primary" type="submit" formaction="{{ alarm.ack_url }}" formnovalidate>{{ t('acknowledge') }}<span class="visually-hidden">: {{ alarm.room }}</span></button>{% else %}<a class="button" href="{{ alarm.detail_url }}">{{ t('open') }}<span class="visually-hidden">: {{ alarm.room }}</span></a>{% endif %}</div>
+          <div class="cell-action">{% if alarm.status == 'triggered' %}<button class="button button-primary" type="submit" formaction="{{ alarm.ack_url }}" formnovalidate>{{ t('acknowledge') }}<span class="visually-hidden">: {{ name }}</span></button>{% else %}<a class="button" href="{{ alarm.detail_url }}">{{ t('open') }}<span class="visually-hidden">: {{ name }}</span></a>{% endif %}</div>
         </li>
         {% endfor %}
       </ul>
-      {% if section.all_url and not filters.status %}<p class="section-more"><a href="{{ section.all_url }}">{{ t('show_all', count=section.total) }}</a></p>{% endif %}
+      {% if section.all_url and not filters.status %}<p class="section-more"><a href="{{ section.all_url }}">{{ t('show_all') }}</a></p>{% endif %}
       {% else %}
       <p class="section-empty">{{ t('no_alarms') }}</p>
       {% endif %}

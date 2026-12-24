@@ -65,9 +65,11 @@ wordmark is drawn as a CSS mask and takes the colour of the text around it.
 
 ## The list renews itself
 
-The worklist asks for the revision every 15 seconds. When it changed, or when a
-lane has news, `ui.js` loads the page again and exchanges the elements marked
-`data-live`. While somebody moves the pointer or types in the list, has rows
+The worklist asks for the revision every 15 seconds. The revision covers the
+alarms, the version of the escalation policy, and whether the worker is running.
+When it changed, or when a lane has news, `ui.js` loads the page again and
+exchanges the elements marked `data-live` whose markup is different. When the
+list cannot be loaded twice in a row, the page says so instead of "Live". While somebody moves the pointer or types in the list, has rows
 selected or a dialog open, only the head line changes, and a notice offers the
 rest. Rows must never move under a hand that is about to press something.
 

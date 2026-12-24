@@ -20,6 +20,7 @@
       <svg class="lane-track" aria-hidden="true" width="100%" height="6"><rect height="6" width="{{ station.fill }}%"{% if station.from is defined %} data-fill-from="{{ station.from }}" data-fill-to="{{ station.to }}"{% endif %}></rect></svg>
       <strong>{{ station.label }}</strong>
       {% if station.text %}<span>{{ station.text }}{% if station.time %} <time datetime="{{ station.time.iso }}" data-clock>{{ station.time.text }}</time>{% endif %}</span>{% endif %}
+      {% for note in station.notes %}<span>{{ note }}</span>{% endfor %}
       {% for problem in station.problems %}<span class="lane-problem">{{ problem }}</span>{% endfor %}
     </li>
     {% endfor %}

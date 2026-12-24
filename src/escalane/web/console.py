@@ -66,8 +66,15 @@ def base_context(request: Request, locale: str, **values: Any) -> dict[str, Any]
     }
 
 
+def is_background_request(request: Request) -> bool:
+    """Return whether ui.js asks on its own, and not somebody who opens a page."""
+    return request.headers.get("x-requested-with") == "EscalaneUI"
+
+
 def persist_requested_locale(request: Request, response: Response) -> None:
     """Remember a language that the person has just chosen."""
+    if is_background_request(request):
+        return
     chosen = request.query_params.get("lang")
     if chosen in SUPPORTED_LOCALES:
         response.set_cookie(

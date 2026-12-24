@@ -21,7 +21,7 @@
     {% if simulation_enabled %}<span class="environment-label">{{ t('simulation') }}</span>{% endif %}
     {% if operator_name %}
     <details class="admin-nav" open>
-      <summary>{{ t('menu') }}{% if counts and counts.triggered %} <span class="nav-badge" data-live="badge-menu">{{ counts.triggered }}</span>{% endif %}</summary>
+      <summary>{{ t('menu') }}{% if counts %} <span class="nav-badge" data-live="badge"{% if not counts.triggered %} hidden{% endif %}>{{ counts.triggered }}</span>{% endif %}</summary>
       <div class="admin-nav-body">
         <nav aria-label="{{ t('primary_navigation') }}">
           {% set here = current_path|default('')|string %}

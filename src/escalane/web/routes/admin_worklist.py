@@ -11,7 +11,7 @@ from fastapi import APIRouter, Cookie, Depends, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from escalane.alarms.dashboard import dashboard_counts, dashboard_revision
+from escalane.alarms.dashboard import dashboard_counts, dashboard_revision, policy_version
 from escalane.alarms.progress import escalation_progress
 from escalane.alarms.queries import (
     CONSOLE_SEVERITY_FILTERS,
@@ -23,11 +23,12 @@ from escalane.alarms.queries import (
     list_worklist_page,
 )
 from escalane.config.settings import Settings
-from escalane.operations.worker_snapshot import read_worker_status
+from escalane.operations.worker_snapshot import WorkerStatus, read_worker_status
 from escalane.persistence.models import AlarmStatus
 from escalane.web.admin_session import pop_flash
 from escalane.web.alarm_events import aware, duration_text, place_text
 from escalane.web.console import (
+    is_background_request,
     local_redirect,
     render_page,
     requested_locale,
@@ -107,6 +108,15 @@ def _worklist_row(row: WorklistRow, locale: str) -> dict[str, Any]:
     }
 
 
+def _section_count(request: Request, page: WorklistPage, total: int) -> str:
+    """Return the number for a section heading. With filters, only the first page knows it."""
+    if not (request.query_params.get("search") or request.query_params.get("severity")):
+        return str(total)
+    if request.query_params.get("cursor"):
+        return ""
+    return f"{len(page.rows)}{'+' if page.next_cursor else ''}"
+
+
 async def _open_sections(
     session: AsyncSession,
     pages: dict[AlarmStatus, WorklistPage],
@@ -130,7 +140,7 @@ async def _open_sections(
             {
                 "status": status.value,
                 "rows": rows,
-                "total": counts[status.value],
+                "count": _section_count(request, page, counts[status.value]),
                 "all_url": _filter_url(request, locale, status=status.value)
                 if page.next_cursor
                 else None,
@@ -139,8 +149,10 @@ async def _open_sections(
     return sections, min(stale, default=None)
 
 
-async def _revision(session: AsyncSession) -> str:
-    return await dashboard_revision(session)
+async def _revision(session: AsyncSession, worker: WorkerStatus) -> str:
+    """Name the state that the page shows: the alarms, the policy, and whether paging runs."""
+    alarms = await dashboard_revision(session)
+    return f"{alarms}:{await policy_version(session)}:{'up' if worker.up else 'down'}"
 
 
 @router.get("/admin", response_class=HTMLResponse)
@@ -163,11 +175,12 @@ async def admin_dashboard(
     locale = requested_locale(request, lang)
     # The page renews itself. That must neither keep an idle session alive nor use up a
     # message that belongs to the next page somebody opens.
-    background = request.headers.get("x-requested-with") == "EscalaneUI"
+    background = is_background_request(request)
     browser_session = await session_from_request(
         request, settings, admin_session, extend=not background
     )
-    page_revision = await _revision(session)
+    worker = await read_worker_status(get_redis(request))
+    page_revision = await _revision(session, worker)
     selected = next((item for item in AlarmStatus if item == status_filter), None)
     load = partial(
         list_worklist_page,
@@ -212,8 +225,10 @@ async def admin_dashboard(
         closed=None if closed is None else [_worklist_row(row, locale) for row in closed.rows],
         longest=next((_worklist_row(row, locale) for row in longest.rows), None),
         counts=counts,
-        worker_missing=not (await read_worker_status(get_redis(request))).up,
-        stale_after=stale_after.isoformat() if stale_after else "",
+        worker_missing=not worker.up,
+        stale_in=max(0, round((stale_after - datetime.now(UTC)).total_seconds()))
+        if stale_after
+        else "",
         filters={
             "status": status_filter or "",
             "severity": severity_filter or "",
@@ -246,4 +261,5 @@ async def admin_revision(
     settings: Settings = Depends(get_app_settings),
 ) -> JSONResponse:
     await session_from_request(request, settings, admin_session, extend=False)
-    return JSONResponse({"revision": await _revision(session)})
+    worker = await read_worker_status(get_redis(request))
+    return JSONResponse({"revision": await _revision(session, worker)})

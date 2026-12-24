@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from escalane.persistence.models import Alarm, AlarmNotification, EscalationStep, EscalationTarget
 
 _STEP_KEY = "step:"
+# Lost pages are rebuilt for alarms up to this age; older ones need a person to look.
+PAGE_RECOVERY_MAX_AGE = timedelta(hours=24)
 
 
 @dataclass(slots=True)
@@ -37,6 +39,14 @@ class StepProgress:
     def tried(self) -> bool:
         """Return whether anybody of this step was paged or attempted."""
         return any(page.result for page in self.pages.values())
+
+    @property
+    def settled(self) -> bool:
+        """Return whether every contact of this step has a final result."""
+        return all(
+            page.result not in {None, "error", "pending", "exhausted"}
+            for page in self.pages.values()
+        )
 
 
 def _aware(value: datetime) -> datetime:

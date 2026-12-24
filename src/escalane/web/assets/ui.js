@@ -107,7 +107,8 @@
     const text = pill?.querySelector("[data-connection-text]");
     let confirmedAt = Date.now();
     let dataAt = Date.now();
-    let failures = 0;
+    // The server may answer the question for news and still fail to deliver the list.
+    const failures = { poll: 0, list: 0 };
     let ended = false;
     const show = (message, offline) => {
       if (!text) return;
@@ -117,7 +118,7 @@
     const render = () => {
       if (!pill) return;
       if (ended) show(pill.dataset.expired, true);
-      else if (failures >= 2) show(pill.dataset.offline.replace("{time}", new Date(dataAt).toLocaleTimeString()), true);
+      else if (failures.poll >= 2 || failures.list >= 2) show(pill.dataset.offline.replace("{time}", new Date(dataAt).toLocaleTimeString()), true);
       else {
         // Announcing every tick would drown a screen reader, so only changes of state are read out.
         text?.setAttribute("aria-hidden", "true");
@@ -129,14 +130,36 @@
     return {
       render,
       // The list on screen is as old as the last answer that still matched it.
-      succeeded: (matches) => { confirmedAt = Date.now(); if (matches) dataAt = confirmedAt; failures = 0; ended = false; render(); },
-      failed: () => { failures += 1; render(); },
+      answered: (matches) => { confirmedAt = Date.now(); if (matches) dataAt = confirmedAt; failures.poll = 0; ended = false; render(); },
+      renewed: () => { dataAt = Date.now(); failures.list = 0; render(); },
+      failed: (part) => { failures[part] += 1; render(); },
       sessionEnded: () => { ended = true; render(); },
     };
   }
 
   const liveParts = (root) => Array.from(root.querySelectorAll("[data-live]"));
   const alarmList = () => document.querySelector('[data-live="list"]');
+  // The server's own markup of each part, before times are translated into local ones.
+  const served = new Map();
+  let listStaleAt = Infinity;
+
+  // Counted from now on, because the clocks of server and desk may differ.
+  function noteStaleness() {
+    const seconds = alarmList()?.dataset.staleIn;
+    listStaleAt = seconds ? Date.now() + Number(seconds) * 1000 : Infinity;
+  }
+
+  // An unchanged part stays: it may have the focus, and a warning would be read out again.
+  function exchangePart(part, next) {
+    const name = part.dataset.live;
+    const markup = next.outerHTML;
+    if (served.get(name) === markup) return;
+    served.set(name, markup);
+    const hadFocus = part.contains(document.activeElement);
+    next.querySelectorAll("time[datetime]").forEach(localizeTime);
+    part.replaceWith(next);
+    if (hadFocus && name !== "list") next.querySelector("a")?.focus();
+  }
 
   // Rows must not move under a hand that is about to press something.
   function isListInUse() {
@@ -146,7 +169,7 @@
   // Fetches the page again and exchanges the parts that show alarms. While somebody works in
   // the list, only the head line changes, and a notice offers the rest.
   function refreshAlarms(notice, connection, changed) {
-    fetch(window.location.href, { credentials: "same-origin", headers: { "X-Requested-With": "EscalaneUI" } })
+    fetch(window.location.href, { credentials: "same-origin", headers: { "X-Requested-With": "EscalaneUI" }, signal: AbortSignal.timeout(10000) })
       .then((response) => {
         if (!response.ok) throw new Error("worklist response failed");
         return response.text();
@@ -161,21 +184,24 @@
         liveParts(document).forEach((part) => {
           const next = parts.get(part.dataset.live);
           if (!next || (inUse && part.dataset.live === "list")) return;
-          next.querySelectorAll("time[datetime]").forEach(localizeTime);
-          part.replaceWith(next);
+          exchangePart(part, next);
         });
         document.querySelector(".call")?.classList.toggle("is-lit", Boolean(incoming.querySelector(".call.is-lit")));
         document.title = incoming.title;
+        connection.renewed();
         const spoken = document.querySelector("[data-live-announcement]");
         const current = document.querySelector('[data-live="call"] h1')?.textContent;
         if (spoken && current !== headline) spoken.textContent = current;
         if (inUse) { if (changed) notice.hidden = false; return; }
         notice.hidden = true;
-        connection.succeeded(true);
+        noteStaleness();
         updateSelection();
         if (focused) Array.from(document.querySelectorAll(".alarm-row")).find((row) => row.dataset.drawerUrl === focused)?.querySelector("a")?.focus();
       })
-      .catch(connection.failed);
+      .catch(() => {
+        connection.failed("list");
+        if (changed) notice.hidden = false;
+      });
   }
 
   function poll(notice, connection) {
@@ -183,7 +209,7 @@
     request.open("GET", notice.dataset.pollUrl);
     request.timeout = 10000;
     request.setRequestHeader("X-Requested-With", "EscalaneUI");
-    request.onerror = request.ontimeout = connection.failed;
+    request.onerror = request.ontimeout = () => connection.failed("poll");
     request.onload = () => {
       if (request.status === 401) {
         // The reload shows the sign-in, but it must not throw away what somebody is typing.
@@ -193,12 +219,11 @@
       }
       let payload = null;
       try { payload = request.status === 200 ? JSON.parse(request.responseText) : null; } catch { /* An HTML page, for example from a proxy. */ }
-      if (!payload?.revision) { connection.failed(); return; }
-      const shown = alarmList()?.dataset || {};
-      const changed = payload.revision !== shown.revision;
-      connection.succeeded(!changed);
+      if (!payload?.revision) { connection.failed("poll"); return; }
+      const changed = payload.revision !== alarmList()?.dataset.revision;
+      connection.answered(!changed);
       // Pages that went out do not change an alarm, so the lanes say when they need a new look.
-      if (changed || Date.parse(shown.staleAfter) <= Date.now()) refreshAlarms(notice, connection, changed);
+      if (changed || listStaleAt <= Date.now()) refreshAlarms(notice, connection, changed);
     };
     request.send();
   }
@@ -281,6 +306,9 @@
     document.addEventListener("change", (event) => { if (event.target.name === "alarm_id") updateSelection(); });
     document.querySelector("[data-clear-selection]")?.addEventListener("click", () => {
       alarmBoxes().forEach((box) => { box.checked = false; });
+      const reason = document.querySelector("#bulk-reason");
+      if (reason) reason.value = "";
+      formDirty = false;
       updateSelection();
     });
     updateSelection();
@@ -424,6 +452,8 @@
   document.addEventListener("input", markFormDirty);
   document.addEventListener("submit", handleSubmit);
   document.addEventListener("click", handleDialogClick);
+  liveParts(document).forEach((part) => served.set(part.dataset.live, part.outerHTML));
+  noteStaleness();
   document.querySelectorAll("time[datetime]").forEach(localizeTime);
   initializeDrawer();
   initializePolling();

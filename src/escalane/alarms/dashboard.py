@@ -9,7 +9,7 @@ from typing import Any, TypeGuard
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from escalane.persistence.models import Alarm, AlarmStatus, DashboardRevision
+from escalane.persistence.models import Alarm, AlarmStatus, DashboardRevision, EscalationPolicy
 
 logger = logging.getLogger("escalane")
 
@@ -23,6 +23,12 @@ async def dashboard_revision(session: AsyncSession) -> str:
         )
     ).one()
     return f"{epoch}:{version}"
+
+
+async def policy_version(session: AsyncSession, *, policy_id: str = "default") -> int:
+    """Return the version of the escalation policy, or 0 without one."""
+    query = select(EscalationPolicy.version).where(EscalationPolicy.id == policy_id)
+    return await session.scalar(query) or 0
 
 
 async def visible_counts(session: AsyncSession) -> dict[str, int]:
