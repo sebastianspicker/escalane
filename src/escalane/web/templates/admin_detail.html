@@ -1,70 +1,34 @@
 {% extends "base.html" %}
-{% from "macros.html" import status_badge, flash_notice %}
-{% block title %}{{ t('alarm_details') }} · {{ t('product_name') }}{% endblock %}
-{% block content %}
-<nav class="back-link" aria-label="{{ t('back') }}">
-  <a href="{{ worklist_url }}"><span aria-hidden="true">←</span> {{ t('back_to_worklist') }}</a>
-</nav>
-
-<header class="detail-heading alarm-state-{{ alarm.status }}">
-  <div class="detail-status-row">
-    {{ status_badge(alarm.status, t) }}
-    {% if alarm.severity %}<span class="severity severity-{{ alarm.severity|lower }}">{{ alarm.severity }}</span>{% endif %}
-    <span class="machine-value">{{ alarm.short_id }}</span>
+{% from "macros.html" import status_badge, flash_notice, lane, whereabouts %}
+{% block title %}{{ alarm.room }} · {{ t('product_name') }}{% endblock %}
+{% block body_class %}page-detail{% endblock %}
+{% block banner %}
+<header class="alarm-head head-{{ alarm.status }}">
+  <a class="back-link" href="{{ worklist_url }}">{{ t('back_to_worklist') }}</a>
+  <div class="head-row">
+    <div>{{ whereabouts(alarm, 'h1', t) }}</div>
+    <p class="head-state">{{ status_badge(alarm.status, t) }}{% if alarm.can_close %}<time datetime="{{ alarm.created_at_iso }}" data-relative>{{ alarm.waited }}</time>{% endif %}</p>
   </div>
-  <h1>
-    {% if alarm.person and alarm.person != '-' %}
-      {{ alarm.person }}{% if alarm.room and alarm.room != '-' %}<span class="detail-place"><span class="detail-separator"> · </span>{{ alarm.room }}</span>{% endif %}
-    {% else %}
-      {{ t('alarm_details') }}
-    {% endif %}
-  </h1>
 </header>
-
+{% endblock %}
+{% block content %}
 {{ flash_notice(flash, t) }}
+{% if alarm.lane %}<section class="lane-panel" aria-label="{{ t('escalation') }}">{{ lane(alarm.lane, t) }}</section>{% endif %}
 
 <div class="detail-layout">
   <div class="detail-primary">
-    <section aria-labelledby="context-title">
-      <h2 id="context-title" class="section-title">{{ t('alarm_context') }}</h2>
-      <dl class="definition-list">
-        <div>
-          <dt>{{ t('created') }}</dt>
-          <dd><time datetime="{{ alarm.created_at }}">{{ alarm.created_at }}</time></dd>
-        </div>
-        {% if alarm.acked_at %}
-        <div>
-          <dt>{{ t('owner') }}</dt>
-          <dd>{{ alarm.owner or t('responder_without_name') }}, <time datetime="{{ alarm.acked_at }}">{{ alarm.acked_at }}</time></dd>
-        </div>
-        {% endif %}
-        <div>
-          <dt>{{ t('person') }}</dt>
-          <dd>{{ alarm.person }}</dd>
-        </div>
-        <div>
-          <dt>{{ t('room') }}</dt>
-          <dd>{{ alarm.room }}</dd>
-        </div>
-        <div>
-          <dt>{{ t('source') }}</dt>
-          <dd>{{ alarm.source }}</dd>
-        </div>
-        <div>
-          <dt>{{ t('severity') }}</dt>
-          <dd>{{ alarm.severity }}</dd>
-        </div>
-      </dl>
-    </section>
-
-    <section class="activity-section" aria-labelledby="activity-title">
-      <h2 id="activity-title" class="section-title">{{ t('activity') }}</h2>
+    <section aria-labelledby="activity-title">
+      <h2 id="activity-title">{{ t('activity') }}</h2>
       {% include "admin_history.html" %}
+    </section>
+    <section aria-labelledby="context-title">
+      <h2 id="context-title">{{ t('details') }}</h2>
+      {% include "admin_facts.html" %}
     </section>
   </div>
 
   <aside class="action-panel" aria-labelledby="actions-title">
-    <h2 id="actions-title" class="section-title">{{ t('available_actions') }}</h2>
+    <h2 id="actions-title">{{ t('available_actions') }}</h2>
     {% if alarm.can_ack or alarm.can_close %}
     <div class="alarm-actions action-stack">
       {% if alarm.can_ack %}
@@ -84,7 +48,7 @@
     {% endif %}
 
     <section class="note-panel" aria-labelledby="note-title">
-      <h2 id="note-title" class="section-title">{{ t('add_note') }}</h2>
+      <h2 id="note-title">{{ t('add_note') }}</h2>
       <form method="post" action="{{ note_action }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <label for="note">{{ t('note') }}</label>

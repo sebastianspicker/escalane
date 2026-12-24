@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from urllib.parse import urlencode
 
@@ -19,17 +20,19 @@ from escalane.alarms.lifecycle import (
     soft_delete_alarm,
 )
 from escalane.alarms.notes import add_alarm_note
+from escalane.alarms.progress import escalation_progress
 from escalane.alarms.queries import (
     CONSOLE_SEVERITY_FILTERS,
     AlarmFilters,
-    alarm_display_labels,
+    WorklistRow,
+    labelled_alarm,
     list_alarms_for_export,
 )
 from escalane.config.errors import ConflictError
 from escalane.config.settings import Settings
-from escalane.persistence.models import Alarm, AlarmStatus, Person, Room
+from escalane.persistence.models import Alarm, AlarmStatus
 from escalane.web.admin_session import AdminSession, pop_flash, set_flash
-from escalane.web.alarm_events import describe_event
+from escalane.web.alarm_events import aware, describe_event, duration_text, place_text
 from escalane.web.console import (
     action_session,
     local_redirect,
@@ -38,6 +41,7 @@ from escalane.web.console import (
     session_from_request,
 )
 from escalane.web.deps import get_app_settings, get_redis, get_session
+from escalane.web.escalation_lane import lane_view
 from escalane.web.exports import alarm_export_response
 from escalane.web.i18n import translate
 from escalane.web.schemas import ExportFormat
@@ -58,16 +62,16 @@ async def _detail_context(
         cursor = parse_history_cursor(before)
     except InvalidHistoryCursor as exc:
         raise HTTPException(status_code=422, detail="invalid_history_cursor") from exc
-    labels = await alarm_display_labels(session, alarm.id)
-    view = _alarm_detail_view(alarm, None, None)
-    if labels is not None:
-        view["person"] = labels[0] if labels[0] is not None else view["person"]
-        view["room"] = labels[1] if labels[1] is not None else view["room"]
+    view = _alarm_detail_view(await labelled_alarm(session, alarm), locale)
     events, next_cursor, include_creation = await history_page(session, alarm.id, cursor)
     for event in events:
         event["description"] = describe_event(event, locale)
     if include_creation:
         events.insert(0, {**_created_event(alarm, locale), "key": "created"})
+    view["lane"] = None
+    if view["can_close"]:
+        progress = await escalation_progress(session, [alarm])
+        view["lane"] = lane_view(alarm, progress[alarm.id], locale)
     params = urlencode({"lang": locale, "before": next_cursor}) if next_cursor else ""
     path = f"/admin/alarms/{alarm.id}"
     return {
@@ -83,24 +87,29 @@ def _created_event(alarm: Alarm, locale: str) -> dict[str, str]:
     """Represent the immutable creation event in the selected console language."""
     return {
         "at": alarm.created_at.isoformat(timespec="minutes"),
-        "at_iso": alarm.created_at.isoformat(),
+        "at_iso": aware(alarm.created_at).isoformat(),
         "description": translate("event_created", locale),
     }
 
 
-def _alarm_detail_view(alarm: Alarm, person: Person | None, room: Room | None) -> dict[str, Any]:
+def _alarm_detail_view(row: WorklistRow, locale: str) -> dict[str, Any]:
     """Convert persistence fields into a template-safe detail view with lifecycle permissions."""
+    alarm = row.alarm
     return {
         "id": str(alarm.id),
         "short_id": str(alarm.id)[:8],
         "status": alarm.status.value,
         "created_at": alarm.created_at.isoformat(timespec="minutes"),
-        "person": person.display_name if person else alarm.person_id or "-",
-        "room": room.label if room else alarm.room_id or "-",
+        "created_at_iso": aware(alarm.created_at).isoformat(),
+        "waited": duration_text(alarm.created_at, datetime.now(UTC)),
+        "person": row.person or alarm.person_id or "-",
+        "role": row.role,
+        "room": row.room or alarm.room_id or "-",
+        "place": place_text(row.floor, row.site, locale),
         "source": alarm.source,
         "severity": alarm.severity,
         "owner": alarm.acked_by,
-        "acked_at": alarm.acked_at.isoformat(timespec="minutes") if alarm.acked_at else None,
+        "acked_at": aware(alarm.acked_at).isoformat(timespec="minutes") if alarm.acked_at else None,
         "can_ack": alarm.status == AlarmStatus.TRIGGERED,
         "can_close": alarm.status in {AlarmStatus.TRIGGERED, AlarmStatus.ACKNOWLEDGED},
     }
@@ -215,6 +224,9 @@ async def admin_ack_alarm(
     await _change_state(
         request, session, browser_session, alarm, target=AlarmStatus.ACKNOWLEDGED, note=note
     )
+    if request.query_params.get("view") == "list":
+        locale = requested_locale(request, request.query_params.get("lang"))
+        return local_redirect(f"/admin?lang={locale}")
     return _detail_redirect(alarm_id, request)
 
 

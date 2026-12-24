@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import uuid
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -20,7 +21,7 @@ from escalane.alarms.severity import (
     PRIORITY_HIGH,
     PRIORITY_MEDIUM,
 )
-from escalane.persistence.models import Alarm, AlarmStatus, Person, Room
+from escalane.persistence.models import Alarm, AlarmStatus, Person, Room, Site
 
 # Severities the operator console offers as worklist and export filters.
 CONSOLE_SEVERITY_FILTERS = (PRIORITY_CRITICAL, PRIORITY_HIGH, PRIORITY_MEDIUM)
@@ -143,11 +144,14 @@ class AlarmPage:
 
 @dataclass(frozen=True, slots=True)
 class WorklistRow:
-    """One console worklist alarm with its optional person and room labels."""
+    """One console worklist alarm with what is known about its person and place."""
 
     alarm: Alarm
     person: str | None
     room: str | None
+    role: str | None = None
+    floor: str | None = None
+    site: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,18 +306,30 @@ def _matches_search(search: str) -> ColumnElement[bool]:
     )
 
 
-def _worklist_statement(
-    status_filter: str | None, severity_filter: str | None, search: str | None
-) -> Select[Any]:
-    """Build the labelled worklist query; unknown status or severity values are ignored."""
-    stmt = (
-        select(Alarm, Person.display_name, Room.label)
+def _labelled_alarms() -> Select[Any]:
+    """Select every visible alarm in the column order of ``WorklistRow``."""
+    return (
+        select(Alarm, Person.display_name, Room.label, Person.role, Room.floor, Site.name)
         .outerjoin(Person, Person.id == Alarm.person_id)
         .outerjoin(Room, Room.id == Alarm.room_id)
+        .outerjoin(Site, Site.id == func.coalesce(Room.site_id, Alarm.site_id))
         .where(Alarm.deleted_at.is_(None))
     )
-    if status_filter in {item.value for item in AlarmStatus}:
-        stmt = stmt.where(Alarm.status == AlarmStatus(status_filter))
+
+
+async def labelled_alarm(session: AsyncSession, alarm: Alarm) -> WorklistRow:
+    """Return one alarm with what is currently known about its person and place."""
+    row = (await session.execute(_labelled_alarms().where(Alarm.id == alarm.id))).one_or_none()
+    return WorklistRow(*row) if row else WorklistRow(alarm, None, None)
+
+
+def _worklist_statement(
+    statuses: Collection[AlarmStatus], severity_filter: str | None, search: str | None
+) -> Select[Any]:
+    """Build the labelled worklist query; an unknown severity is ignored."""
+    stmt = _labelled_alarms()
+    if statuses:
+        stmt = stmt.where(Alarm.status.in_(statuses))
     if severity_filter in CONSOLE_SEVERITY_FILTERS:
         stmt = stmt.where(Alarm.severity == severity_filter)
     if search and search.strip():
@@ -324,7 +340,7 @@ def _worklist_statement(
 async def list_worklist_page(
     session: AsyncSession,
     *,
-    status_filter: str | None,
+    statuses: Collection[AlarmStatus] = (),
     severity_filter: str | None,
     search: str | None,
     sort_by: SortField,
@@ -332,13 +348,13 @@ async def list_worklist_page(
     cursor: str | None,
     limit: int,
 ) -> WorklistPage:
-    """Return one console worklist page with person and room labels."""
-    stmt = _worklist_statement(status_filter, severity_filter, search)
+    """Return one console worklist page; no statuses means alarms in any status."""
+    stmt = _worklist_statement(statuses, severity_filter, search)
     rows, next_cursor = await _keyset_rows(
         session, stmt, cursor=cursor, sort_by=sort_by, sort_order=sort_order, limit=limit
     )
     return WorklistPage(
-        rows=[WorklistRow(alarm, person, room) for alarm, person, room in rows],
+        rows=[WorklistRow(*row) for row in rows],
         next_cursor=next_cursor,
     )
 
@@ -360,21 +376,3 @@ async def alarm_statistics(session: AsyncSession) -> AlarmStatistics:
     return AlarmStatistics(
         total=by_status.total(), by_status=dict(by_status), by_severity=dict(by_severity)
     )
-
-
-async def alarm_display_labels(
-    session: AsyncSession, alarm_id: uuid.UUID
-) -> tuple[str | None, str | None] | None:
-    """Return the current person display name and room label for one alarm, if it exists."""
-    labels = (
-        await session.execute(
-            select(Person.display_name, Room.label)
-            .select_from(Alarm)
-            .outerjoin(Person, Person.id == Alarm.person_id)
-            .outerjoin(Room, Room.id == Alarm.room_id)
-            .where(Alarm.id == alarm_id)
-        )
-    ).one_or_none()
-    if labels is None:
-        return None
-    return labels[0], labels[1]

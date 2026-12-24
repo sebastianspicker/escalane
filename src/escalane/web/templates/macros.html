@@ -1,5 +1,34 @@
 {% macro status_badge(status, t) -%}
-<span class="status status-{{ status|lower }}"><span aria-hidden="true"></span>{{ t(status|lower) }}</span>
+<span class="status status-{{ status|lower }}">{{ t(status|lower) }}</span>
+{%- endmacro %}
+
+{# Room first: whoever goes there needs the place before the name. #}
+{% macro whereabouts(alarm, tag, t, id='', url='') -%}
+<{{ tag }} class="room"{% if id %} id="{{ id }}"{% endif %}>{% if url %}<a href="{{ url }}">{% endif %}{{ alarm.room if alarm.room != '-' else t('room_unknown') }}{% if url %}</a>{% endif %}</{{ tag }}>
+<p class="who"><strong>{{ alarm.person if alarm.person != '-' else t('person_unknown') }}</strong>{% if alarm.role %}, {{ alarm.role }}{% endif %}</p>
+{% if alarm.place %}<p class="place">{{ alarm.place }}</p>{% endif %}
+{%- endmacro %}
+
+{# Steps that were carried out are solid, the way to the next one is hollow, and an
+   answer puts a stop into the lane. #}
+{% macro lane(lane, t) -%}
+{% if lane.stations %}
+<div class="lane">
+  <ol aria-label="{{ t('escalation') }}">
+    {% for station in lane.stations %}
+    <li class="lane-{{ station.state }}{% if station.fill == 100 %} is-covered{% endif %}">
+      <svg class="lane-track" aria-hidden="true" width="100%" height="6"><rect height="6" width="{{ station.fill }}%"{% if station.from is defined %} data-fill-from="{{ station.from }}" data-fill-to="{{ station.to }}"{% endif %}></rect></svg>
+      <strong>{{ station.label }}</strong>
+      {% if station.text %}<span>{{ station.text }}{% if station.time %} <time datetime="{{ station.time.iso }}" data-clock>{{ station.time.text }}</time>{% endif %}</span>{% endif %}
+      {% for problem in station.problems %}<span class="lane-problem">{{ problem }}</span>{% endfor %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% if lane.earlier or lane.later %}<p class="lane-rest">{% if lane.earlier %}{{ t('lane_earlier', count=lane.earlier) }}{% endif %}{% if lane.earlier and lane.later %}, {% endif %}{% if lane.later %}{{ t('lane_later', count=lane.later) }}{% endif %}</p>{% endif %}
+</div>
+{% else %}
+<p class="lane-none">{{ t('lane_none') }}</p>
+{% endif %}
 {%- endmacro %}
 
 {% macro language_select(locale, locales, t, action, query=()) -%}

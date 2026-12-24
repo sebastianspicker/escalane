@@ -1,0 +1,7 @@
+<dl class="facts">
+  <div><dt>{{ t('created') }}</dt><dd><time datetime="{{ alarm.created_at_iso }}">{{ alarm.created_at }}</time></dd></div>
+  {% if alarm.acked_at %}<div><dt>{{ t('owner') }}</dt><dd>{{ alarm.owner or t('responder_without_name') }}, <time datetime="{{ alarm.acked_at }}">{{ alarm.acked_at }}</time></dd></div>{% endif %}
+  <div><dt>{{ t('severity') }}</dt><dd>{{ alarm.severity }}</dd></div>
+  <div><dt>{{ t('source') }}</dt><dd>{{ alarm.source }}</dd></div>
+  <div><dt>ID</dt><dd><code>{{ alarm.short_id }}</code></dd></div>
+</dl>

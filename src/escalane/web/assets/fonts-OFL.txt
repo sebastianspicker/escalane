@@ -1,4 +1,4 @@
-Fonts: atkinson-hyperlegible-next.woff2, atkinson-hyperlegible-mono.woff2 (latin subsets, unmodified from Google Fonts).
+Font: atkinson-hyperlegible-next.woff2 (latin subset, unmodified from Google Fonts).
 
 Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors (https://github.com/googlefonts/atkinson-hyperlegible-next)
 Copyright 2020-2024 The Atkinson Hyperlegible Mono Project Authors (https://github.com/googlefonts/atkinson-hyperlegible-next-mono)

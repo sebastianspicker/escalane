@@ -1,10 +1,7 @@
 /*
- * Design tokens: the "dark cockpit" system.
- * Chrome is neutral graphite; hue is spent only on alarms that still need a
- * person. Warning red = triggered, caution amber = acknowledged and open.
- * Closed states and all interface chrome stay unlit.
+ * Colours have one job each. Red: an alarm waits for someone. Yellow: somebody has it, and
+ * it is still open. Blue: something you can press. Everything else is slate and white.
  */
-
 @font-face {
   font-family: "Atkinson Hyperlegible Next";
   font-style: normal;
@@ -14,38 +11,19 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-@font-face {
-  font-family: "Atkinson Hyperlegible Mono";
-  font-style: normal;
-  font-weight: 200 800;
-  font-display: swap;
-  src: url("atkinson-hyperlegible-mono.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
 :root {
   color-scheme: light dark;
 
-  /* Type: one hyperlegible superfamily; mono carries every time, ID and count. */
+  /* One typeface. Its figures all have the same width, so times and counts line up. */
   --font-sans: "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --font-code: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.1875rem;
+  --text-xl: 1.4375rem;
+  --text-2xl: 1.875rem;
+  --text-3xl: clamp(1.875rem, 1.35rem + 2.2vw, 2.875rem);
 
-  /* Minor-third scale on a 15px desk base. */
-  --text-2xs: 0.6875rem; /* 11 — panel labels */
-  --text-xs: 0.75rem;    /* 12 */
-  --text-sm: 0.8125rem;  /* 13 */
-  --text-md: 0.9375rem;  /* 15 — body */
-  --text-lg: 1.125rem;   /* 18 */
-  --text-xl: 1.375rem;   /* 22 */
-  --text-2xl: 1.6875rem; /* 27 */
-  --text-3xl: 2rem;      /* 32 */
-  --text-4xl: 2.75rem;   /* 44 — annunciator count */
-
-  --leading-tight: 1.15;
-  --leading-body: 1.5;
-  --tracking-label: 0.08em;
-
-  /* 4px spacing grid. */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -53,126 +31,101 @@
   --space-5: 1.25rem;
   --space-6: 1.5rem;
   --space-8: 2rem;
-  --space-10: 2.5rem;
   --space-12: 3rem;
+  --gutter: 2rem;
+  --page-max: 92rem;
 
-  /* Equipment, not app: small radii, hairlines, one overlay shadow. */
-  --radius-1: 2px;
-  --radius-2: 4px;
-  --hairline: 1px;
-  --rule: 3px;
-  --shadow-overlay: 0 1.5rem 3rem -1rem rgb(10 12 11 / 35%);
+  --radius-control: 4px;
+  --radius-plate: 6px;
+  --control: 2.75rem;
+  --control-small: 2.25rem;
+  --shadow-overlay: 0 1rem 2.5rem -0.75rem rgb(15 26 34 / 45%);
+  --quick: 140ms cubic-bezier(0.2, 0.7, 0.2, 1);
 
-  --control-height: 2.5rem;
-  --control-height-small: 2rem;
-  --touch-target: 2.75rem;
-
-  /* Motion: brief, decelerating, transform/opacity only. */
-  --duration-quick: 120ms;
-  --duration-move: 180ms;
-  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
-  --pulse-period: 2s;
-
-  /* Layout */
-  --rail-width: 15rem;
-  --content-max: 82rem;
-  --gutter: var(--space-8);
-
-  /* Neutral graphite, light. */
-  --canvas: #e9ebe8;
-  --surface: #f7f8f6;
-  --surface-raised: #ffffff;
-  --surface-sunken: #dde0dc;
-  --surface-hover: #eef0ec;
-  --surface-selected: #e2e6e1;
-  --line: #c6cbc5;
-  --line-soft: #dadeda;
-  --line-strong: #7a817b;
-  --ink: #161917;
-  --ink-2: #353a36;
-  --ink-3: #575e58;
-  --ink-faint: #666d67;
-  --on-ink: #f7f8f6;
-  /* Interactive accent. Ink by default; a deployment that wants a brand hue
-   * changes only these two, and alarm colours stay untouched. */
-  --accent: var(--ink);
-  --on-accent: var(--on-ink);
-  --focus: #161917;
-  --focus-halo: #f7f8f6;
-
-  /* Warning: triggered, errors, destructive confirmation. */
-  --warning: #b81e0d;
-  --warning-fill: #c4210f;
-  --on-warning: #ffffff;
-  --warning-wash: #f7e1dc;
-
-  /* Caution: acknowledged and still open, delivery warnings. */
-  --caution: #7f4a00;
-  --caution-line: #a8670a;
-  --caution-wash: #f6e6c8;
-  --caution-lamp: #e39a26;
+  --canvas: #e6ebee;
+  --surface: #ffffff;
+  --surface-hover: #f2f5f7;
+  --surface-selected: #dce9f2;
+  --line: #c3ccd2;
+  --line-strong: #74838e;
+  --track: #94a2ac;
+  --ink: #0f1a22;
+  --ink-2: #3c4953;
+  --ink-3: #566570;
+  --on-ink: #ffffff;
+  --accent: #00558c;
+  --accent-strong: #003f69;
+  --on-accent: #ffffff;
+  --call: #b5161b;
+  --call-strong: #93090e;
+  --on-call: #ffffff;
+  --problem: #b5161b;
+  --held: #f7b500;
+  --on-held: #0f1a22;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --canvas: #121413;
-    --surface: #1a1d1b;
-    --surface-raised: #212522;
-    --surface-sunken: #0c0e0d;
-    --surface-hover: #212522;
-    --surface-selected: #2a2f2b;
-    --line: #353b36;
-    --line-soft: #272b28;
-    --line-strong: #707a72;
-    --ink: #e6e9e5;
-    --ink-2: #c7ccc6;
-    --ink-3: #9ba39c;
-    --ink-faint: #8c948d;
-    --on-ink: #121413;
-    --focus: #e6e9e5;
-    --focus-halo: #121413;
-    --warning: #ff806d;
-    --warning-fill: #b82314;
-    --on-warning: #ffffff;
-    --warning-wash: #3a1712;
-    --caution: #f2b552;
-    --caution-line: #b47a1c;
-    --caution-wash: #33260f;
-    --caution-lamp: #f2b552;
-    --shadow-overlay: 0 1.5rem 3rem -1rem rgb(0 0 0 / 70%);
+    --canvas: #17222a;
+    --surface: #212e37;
+    --surface-hover: #2a3943;
+    --surface-selected: #23465c;
+    --line: #3a4954;
+    --line-strong: #7f909b;
+    --track: #6d7d88;
+    --ink: #eef3f5;
+    --ink-2: #c2cdd4;
+    --ink-3: #9fadb6;
+    --on-ink: #0f1a22;
+    --accent: #8cc6ec;
+    --accent-strong: #b3dbf5;
+    --on-accent: #0f1a22;
+    --call: #c9262b;
+    --call-strong: #a5151a;
+    --on-call: #ffffff;
+    --problem: #ff9a94;
+    --held: #f7b500;
+    --on-held: #0f1a22;
   }
 }
 
-/* An explicit operator preference wins over the system default. */
+/* An explicit choice wins over the system setting. */
 :root[data-theme="light"] {
   color-scheme: light;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #121413;
-  --surface: #1a1d1b;
-  --surface-raised: #212522;
-  --surface-sunken: #0c0e0d;
-  --surface-hover: #212522;
-  --surface-selected: #2a2f2b;
-  --line: #353b36;
-  --line-soft: #272b28;
-  --line-strong: #707a72;
-  --ink: #e6e9e5;
-  --ink-2: #c7ccc6;
-  --ink-3: #9ba39c;
-  --ink-faint: #8c948d;
-  --on-ink: #121413;
-  --focus: #e6e9e5;
-  --focus-halo: #121413;
-  --warning: #ff806d;
-  --warning-fill: #b82314;
-  --on-warning: #ffffff;
-  --warning-wash: #3a1712;
-  --caution: #f2b552;
-  --caution-line: #b47a1c;
-  --caution-wash: #33260f;
-  --caution-lamp: #f2b552;
-  --shadow-overlay: 0 1.5rem 3rem -1rem rgb(0 0 0 / 70%);
+  --canvas: #17222a;
+  --surface: #212e37;
+  --surface-hover: #2a3943;
+  --surface-selected: #23465c;
+  --line: #3a4954;
+  --line-strong: #7f909b;
+  --track: #6d7d88;
+  --ink: #eef3f5;
+  --ink-2: #c2cdd4;
+  --ink-3: #9fadb6;
+  --on-ink: #0f1a22;
+  --accent: #8cc6ec;
+  --accent-strong: #b3dbf5;
+  --on-accent: #0f1a22;
+  --call: #c9262b;
+  --call-strong: #a5151a;
+  --on-call: #ffffff;
+  --problem: #ff9a94;
+  --held: #f7b500;
+  --on-held: #0f1a22;
+}
+
+@media (width <= 60rem) {
+  :root {
+    --gutter: 1.25rem;
+  }
+}
+
+@media (width <= 26rem) {
+  :root {
+    --gutter: 1rem;
+  }
 }

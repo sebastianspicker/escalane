@@ -20,7 +20,7 @@ REQUIRED_MEMBERS = frozenset(
         "escalane/web/assets/ui.js",
         "escalane/web/assets/escalane-mark.svg",
         "escalane/web/assets/atkinson-hyperlegible-next.woff2",
-        "escalane/web/assets/atkinson-hyperlegible-mono.woff2",
+        "escalane/web/assets/escalane-wordmark.svg",
         "escalane/web/assets/fonts-OFL.txt",
     }
 )

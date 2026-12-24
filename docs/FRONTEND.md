@@ -19,8 +19,8 @@ separate frontend bundle.
 | `/a/{ack_token}` | Responder acknowledgement | Capability token |
 
 Every authenticated form submission must pass CSRF protection. JavaScript adds
-filter controls, the detail drawer, confirmation prompts, busy states, dialogs,
-local-time display, theme preferences, navigation, and revision polling. The
+the detail drawer, confirmation prompts, busy states, dialogs, local times, theme
+preferences, the folded menu, and the list that renews itself. The
 server still authorizes each action and decides every lifecycle transition. If
 JavaScript is unavailable, the full alarm-detail page remains the destination.
 
@@ -34,25 +34,45 @@ JavaScript is unavailable, the full alarm-detail page remains the destination.
 
 ## Design system
 
-The interface follows the "dark cockpit" direction used here: chrome stays neutral, and hue is spent only
-on alarms that still need a person.
+Two groups use this interface. Desk staff keep the console open all day and look
+at it from a distance. Responders open one link on a phone, often while walking.
+Both need the same three answers first: does somebody have to go, where, and is
+somebody already on the way?
 
-- **Colour roles.** Warning red (`--warning*`) marks triggered alarms, errors
-  and destructive confirmation. Caution amber (`--caution*`) marks
-  acknowledged, still-open alarms and delivery warnings. Resolved and
-  cancelled stay unlit. Ink (`--ink`) is the only interactive colour; don't
-  add a brand or success hue to controls.
-- **Severity is typographic.** P0 is a solid ink mark, P1 an ink outline, and
-  P2 plain text, so severity never competes with status colour.
-- **Tokens.** `tokens.css` defines the colour, type, spacing, radius and motion
-  scales for both themes. Use the custom properties rather than literal
-  values.
-- **Type.** Atkinson Hyperlegible Next and Mono (SIL OFL, licence in
-  `assets/fonts-OFL.txt`) are self-hosted because the CSP allows only
-  same-origin fonts. Times, ages, IDs and counts use the mono face.
-- **Breakpoints.** The rail collapses into a top bar with a menu sheet at
-  60rem. The worklist table becomes two-line entries at 40rem.
-- **Static demo.** A dashed rule marks anything simulated or fictional.
+- **Colours have one job each.** Red means that an alarm waits for someone.
+  Yellow means that somebody has it and it is still open. Blue is for things to
+  press. Everything else is slate and white. Red text also marks failed pages and
+  destructive actions. Do not use red or yellow for decoration.
+- **Room first.** The room is the largest text of an alarm, then the person, then
+  floor and site.
+- **The escalation lane.** Every open alarm shows who has been paged, what failed
+  and who is next. The way that has been covered is solid, the way to the next
+  step is hollow and fills up, and an answer puts up a stop. The mark and the E
+  of the wordmark use the same three growing steps.
+- **Severity is weight, not colour.** P0 is solid, P1 is outlined, P2 is plain.
+- **Type.** Atkinson Hyperlegible Next (SIL OFL, licence in
+  `assets/fonts-OFL.txt`) is self-hosted, because the CSP allows only same-origin
+  fonts. Its tabular figures keep times and counts in line. Labels are written in
+  sentence case. Code and JSON use the monospaced font of the system.
+- **Tokens.** `tokens.css` defines colours, type sizes, spacing and radii for both
+  themes. Use the custom properties rather than literal values.
+- **Breakpoints.** The top bar folds into a menu at 74rem, the lane moves below
+  the room at 75rem, and it turns upright at 40rem.
+- **Static demo.** A dashed line marks anything simulated or fictional.
+
+`escalane-mark.svg` is the icon, and `escalane-wordmark.svg` is the name. The
+wordmark is drawn as a CSS mask and takes the colour of the text around it.
+
+## The list renews itself
+
+The worklist asks for the revision every 15 seconds. When it changed, or when a
+lane has news, `ui.js` loads the page again and exchanges the elements marked
+`data-live`. While somebody moves the pointer or types in the list, has rows
+selected or a dialog open, only the head line changes, and a notice offers the
+rest. Rows must never move under a hand that is about to press something.
+
+These background requests carry `X-Requested-With: EscalaneUI`. They do not
+extend the session and do not use up messages meant for the next page.
 
 ## Interface requirements
 
@@ -65,6 +85,8 @@ on alarms that still need a person.
 - At 320 CSS pixels, the page itself must not scroll horizontally. A wide table
   may scroll inside a labelled container.
 - Keep every critical action usable without hover, animation, or JavaScript.
+- Enter must never acknowledge an alarm by accident. The first button of the
+  worklist form does nothing on purpose.
 
 ## Validation
 

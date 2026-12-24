@@ -1,52 +1,19 @@
-/* Shared components: lamps, severity marks, notices, panels, lists, tables, timeline, dialogs. */
-
-/* ——— Annunciator lamp (status) ———
- * triggered: lit red window, slow pulse on the inner light (unacknowledged)
- * acknowledged: steady amber window (in hand, still open)
- * resolved / cancelled: unlit, word only
- * The status word is always rendered, so colour never carries meaning alone. */
+/* Shared parts: states, notices, the escalation lane, plates, tables, timeline, dialogs. */
 .status {
-  display: inline-flex;
-  min-height: 1.5rem;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-2);
-  color: var(--ink-3);
-  border: var(--hairline) solid transparent;
-  border-radius: var(--radius-1);
-  font-size: var(--text-sm);
-  font-weight: 700;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.status > span:first-child {
-  flex: none;
-  width: 0.4375rem;
-  height: 0.4375rem;
-  border: 1.5px solid currentcolor;
-  border-radius: 50%;
+  display: inline-block;
+  padding: 0.125rem var(--space-2);
+  border-radius: var(--radius-control);
+  font-weight: 650;
 }
 
 .status-triggered {
-  color: var(--on-warning);
-  background: var(--warning-fill);
-  border-color: var(--warning-fill);
-}
-
-.status-triggered > span:first-child {
-  background: currentcolor;
+  color: var(--on-call);
+  background: var(--call);
 }
 
 .status-acknowledged {
-  color: var(--caution);
-  background: var(--caution-wash);
-  border-color: var(--caution-line);
-}
-
-.status-acknowledged > span:first-child {
-  background: var(--caution-lamp);
-  border-color: var(--caution-line);
+  color: var(--on-held);
+  background: var(--held);
 }
 
 .status-resolved,
@@ -54,123 +21,174 @@
   padding-inline: 0;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .status-triggered > span:first-child {
-    animation: lamp-pulse var(--pulse-period) ease-in-out infinite;
-  }
-}
-
-@keyframes lamp-pulse {
-  50% { opacity: 0.25; }
-}
-
-/* ——— Severity: typographic weight, never hue ——— */
+/* Weight, not colour: red and yellow already say what has to be done. */
 .severity {
-  display: inline-flex;
+  display: inline-block;
   min-width: 2rem;
-  min-height: 1.375rem;
-  align-items: center;
-  justify-content: center;
   padding: 0 var(--space-1);
-  color: var(--ink-3);
-  border: var(--hairline) solid transparent;
-  border-radius: var(--radius-1);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  line-height: 1;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  font-size: var(--text-sm);
+  text-align: center;
 }
 
 .severity-p0 {
   color: var(--on-ink);
   background: var(--ink);
-  border-color: var(--ink);
+  font-weight: 650;
 }
 
 .severity-p1 {
-  color: var(--ink);
   border-color: var(--ink);
+  font-weight: 650;
 }
 
-/* ——— Notices ——— */
 .notice {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-4);
-  margin: 0 0 var(--space-4);
+  margin-bottom: var(--space-4);
   padding: var(--space-3) var(--space-4);
-  color: var(--ink);
   background: var(--surface);
-  border: var(--hairline) solid var(--line);
-  border-left: var(--rule) solid var(--ink);
-  border-radius: var(--radius-2);
-  font-size: var(--text-sm);
-}
-
-.notice > strong,
-.notice > span {
-  display: block;
-}
-
-.notice-list {
-  padding-left: var(--space-4);
+  border-left: 0.5rem solid var(--ink);
+  border-radius: var(--radius-control);
   list-style: none;
 }
 
-.notice-success::before {
-  content: "✓";
-  font-weight: 700;
-}
-
 .notice-warning {
-  background: var(--caution-wash);
-  border-color: var(--caution-line);
-  border-left-color: var(--caution-line);
+  border-left-color: var(--held);
 }
 
 .notice-error {
-  background: var(--warning-wash);
-  border-color: color-mix(in srgb, var(--warning) 45%, var(--line));
-  border-left-color: var(--warning);
+  border-left-color: var(--call);
 }
 
-.polling-notice {
-  position: sticky;
-  top: var(--space-3);
-  z-index: 15;
-  justify-content: space-between;
-  box-shadow: var(--shadow-overlay);
+/* ——— The escalation lane ———
+ * A station per step. The way that has been covered is solid, the way to the next station is
+ * hollow, and an answer puts up a stop. */
+.lane ol {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  list-style: none;
 }
 
-/* ——— Page heading ——— */
+.lane li {
+  position: relative;
+  padding: 1.5rem var(--space-3) 0 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+}
+
+.lane li > strong,
+.lane li > span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.lane li > strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.lane .lane-problem {
+  color: var(--problem);
+}
+
+.lane-track {
+  position: absolute;
+  top: 5px;
+  left: 0;
+  width: 100%;
+  height: 6px;
+  background: var(--surface);
+  border-block: 1px solid var(--track);
+}
+
+.lane-track rect {
+  fill: var(--ink);
+}
+
+.lane li:last-child .lane-track {
+  display: none;
+}
+
+.lane li::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: 16px;
+  height: 16px;
+  background: var(--surface);
+  border: 3px solid var(--track);
+  border-radius: 50%;
+  content: "";
+}
+
+.lane .lane-sent::before {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.lane .lane-due::before {
+  border-color: var(--ink);
+}
+
+.lane .lane-failed::before {
+  border-color: var(--problem);
+}
+
+.lane .lane-stop::before {
+  top: -4px;
+  width: 7px;
+  height: 24px;
+  background: var(--ink);
+  border: 0;
+  border-radius: 0;
+}
+
+.lane .lane-spared,
+.lane .lane-spared strong {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.lane .lane-stop .lane-track,
+.lane .lane-spared .lane-track {
+  top: 8px;
+  height: 0;
+  border-block: 1px dashed var(--track);
+  border-bottom: 0;
+}
+
+.lane-rest,
+.lane-none {
+  margin-top: var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.lane-none {
+  color: var(--problem);
+}
+
+/* ——— Headings and plates ——— */
 .page-heading {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: end;
   justify-content: space-between;
   gap: var(--space-4) var(--space-6);
-  margin-bottom: var(--space-6);
-}
-
-.page-heading > div:first-child {
-  min-width: 0;
-  max-width: 46rem;
-}
-
-.page-heading h1 {
-  margin-bottom: var(--space-1);
-}
-
-.eyebrow {
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-5);
 }
 
 .page-summary {
-  max-width: 60ch;
-  margin-bottom: 0;
-  color: var(--ink-3);
-  font-size: var(--text-md);
+  max-width: 65ch;
+  margin-top: var(--space-1);
+  color: var(--ink-2);
 }
 
 .action-row,
@@ -181,131 +199,89 @@
   gap: var(--space-2);
 }
 
-.action-row form,
-.page-heading form {
-  margin: 0;
+.form-panel h2,
+.records-panel h2 {
+  margin-bottom: var(--space-4);
 }
 
 .section-heading {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+}
+
+.plate,
+.form-panel,
+.records-panel,
+.editor-panel {
+  padding: var(--space-5);
+  background: var(--surface);
+  border-radius: var(--radius-plate);
+}
+
+.plate {
+  display: grid;
   gap: var(--space-4);
 }
 
-.back-link {
-  margin-bottom: var(--space-4);
-  font-size: var(--text-sm);
+.plate .notice,
+.editor-panel .notice,
+.records-panel .notice {
+  margin: 0;
+  background: var(--canvas);
 }
 
-.back-link a {
-  color: var(--ink-3);
-  font-weight: 700;
-  text-decoration: none;
+.plate > .button {
+  justify-self: start;
 }
 
-.back-link a:hover {
-  color: var(--ink);
-  text-decoration: underline;
-}
-
-/* ——— Panels ——— */
-.form-panel,
-.records-panel,
-.editor-panel,
-.error-panel {
-  padding: var(--space-5);
-  background: var(--surface);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-2);
-}
-
-.record-count {
-  min-width: 1.75rem;
-  padding: 0 var(--space-2);
-  color: var(--ink-3);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-1);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  text-align: center;
-}
-
-/* ——— Definition list: labelled readout cells ——— */
-.definition-list {
+.facts > div {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
-  margin: 0;
-  overflow: hidden;
-  background: var(--surface);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-2);
+  grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--line);
 }
 
-/* Cell rules are drawn as shadows so a short last row leaves no grey gap. */
-.definition-list > div {
-  min-width: 0;
-  padding: var(--space-3) var(--space-4);
-  box-shadow: var(--hairline) 0 0 var(--line-soft), 0 var(--hairline) 0 var(--line-soft);
+.facts > div:last-child {
+  border-bottom: 0;
 }
 
-.definition-list time {
-  font-size: var(--text-sm);
+.facts dt {
+  color: var(--ink-2);
 }
 
-dt {
-  margin: 0 0 var(--space-1);
-  color: var(--ink-3);
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  font-weight: 700;
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-}
-
-dd {
-  margin: 0;
-  color: var(--ink);
-  font-size: var(--text-md);
-  font-weight: 700;
+.facts dd {
   overflow-wrap: anywhere;
 }
 
-/* ——— Tables ——— */
-/* Positioned so visually hidden header labels stay inside the scroll clip. */
+.facts time {
+  white-space: normal;
+}
+
 .table-scroll {
   position: relative;
   overflow-x: auto;
   background: var(--surface);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-2);
+  border-radius: var(--radius-plate);
 }
 
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
 }
 
 th,
 td {
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
   text-align: left;
-  vertical-align: middle;
-  border-bottom: var(--hairline) solid var(--line-soft);
 }
 
 th {
-  color: var(--ink-3);
-  background: var(--surface);
-  border-bottom-color: var(--line);
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  font-weight: 700;
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 400;
 }
 
 tbody tr:last-child td {
@@ -314,86 +290,42 @@ tbody tr:last-child td {
 
 .empty-cell,
 .empty-state {
-  padding: var(--space-10) var(--space-6);
-  color: var(--ink-3);
-  text-align: center;
-}
-
-.empty-cell strong,
-.empty-cell span,
-.empty-state strong,
-.empty-state span {
-  display: block;
+  padding: var(--space-6) var(--space-4);
 }
 
 .empty-cell strong,
 .empty-state strong {
-  color: var(--ink);
-  font-size: var(--text-md);
+  display: block;
 }
 
-.empty-cell span,
-.empty-state span {
-  margin-top: var(--space-1);
-  font-size: var(--text-sm);
+.pagination {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
 }
 
-/* ——— Timeline: the escalation lane ——— */
+/* ——— Timeline ——— */
 .timeline {
-  position: relative;
-  margin: 0;
-  padding: 0;
   list-style: none;
 }
 
-.timeline::before {
-  position: absolute;
-  top: var(--space-3);
-  bottom: var(--space-3);
-  left: 0.21875rem;
-  width: var(--hairline);
-  background: var(--line);
-  content: "";
-}
-
 .timeline li {
-  position: relative;
   display: grid;
-  grid-template-columns: minmax(9.5rem, auto) minmax(0, 1fr);
-  gap: var(--space-1) var(--space-4);
-  padding: var(--space-2) 0 var(--space-2) var(--space-6);
-  font-size: var(--text-sm);
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: 0 var(--space-4);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--line);
 }
 
-.timeline li::before {
-  position: absolute;
-  top: 0.95rem;
-  left: 0;
-  width: 0.4375rem;
-  height: 0.4375rem;
-  background: var(--surface);
-  border: 1.5px solid var(--ink-3);
-  content: "";
-}
-
-.timeline li:first-child::before {
-  background: var(--ink);
-  border-color: var(--ink);
-}
-
-.timeline li[data-history-empty] {
-  display: block;
-  color: var(--ink-3);
+.timeline li:last-child {
+  border-bottom: 0;
 }
 
 .timeline time {
-  padding-top: 0.1rem;
-  color: var(--ink-3);
-  font-size: var(--text-xs);
+  color: var(--ink-2);
 }
 
 .timeline li > span {
-  color: var(--ink);
   overflow-wrap: anywhere;
 }
 
@@ -404,18 +336,9 @@ tbody tr:last-child td {
   margin-bottom: var(--space-3);
 }
 
-.history-navigation:empty,
+.history-navigation:not(:has(*)),
 .history-status:empty {
   display: none;
-}
-
-.history-status {
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
-[data-history-event]:focus-visible {
-  outline-offset: 0;
 }
 
 [data-older-activity][aria-disabled="true"] {
@@ -429,13 +352,13 @@ dialog {
   padding: var(--space-6);
   color: var(--ink);
   background: var(--surface);
-  border: var(--hairline) solid var(--line-strong);
-  border-radius: var(--radius-2);
+  border: 0;
+  border-radius: var(--radius-plate);
   box-shadow: var(--shadow-overlay);
 }
 
 dialog::backdrop {
-  background: rgb(10 12 11 / 55%);
+  background: rgb(15 26 34 / 60%);
 }
 
 dialog h2 {
@@ -443,23 +366,74 @@ dialog h2 {
 }
 
 dialog p {
-  color: var(--ink-2);
-}
-
-dialog textarea {
-  min-height: 6rem;
+  margin-block: var(--space-2) var(--space-4);
 }
 
 .dialog-actions {
-  margin-top: var(--space-5);
+  margin-top: var(--space-4);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  dialog[open] {
-    animation: dialog-in var(--duration-move) var(--ease-out);
+@media (width <= 40rem) {
+  /* The lane turns upright, so that every station keeps its words. */
+  .lane ol {
+    display: block;
   }
-}
 
-@keyframes dialog-in {
-  from { opacity: 0; transform: translateY(0.5rem); }
+  .lane li {
+    min-height: 3rem;
+    padding: 0 0 var(--space-3) 1.75rem;
+  }
+
+  .lane li:last-child {
+    min-height: 0;
+    padding-bottom: 0;
+  }
+
+  .lane li > strong,
+  .lane li > span {
+    display: inline;
+  }
+
+  .lane li > span::before {
+    content: " ";
+  }
+
+  .lane li::before {
+    top: 2px;
+  }
+
+  .lane .lane-stop::before {
+    top: 7px;
+    left: -4px;
+    width: 24px;
+    height: 7px;
+  }
+
+  .lane-track {
+    display: none;
+  }
+
+  .lane li:not(:last-child)::after {
+    position: absolute;
+    top: 0.5rem;
+    bottom: -0.25rem;
+    left: 5px;
+    width: 6px;
+    background: var(--surface);
+    border-inline: 1px solid var(--track);
+    content: "";
+  }
+
+  .lane li.is-covered::after {
+    background: var(--ink);
+    border-color: var(--ink);
+  }
+
+  .timeline li {
+    grid-template-columns: 1fr;
+  }
+
+  .facts > div {
+    grid-template-columns: 7rem minmax(0, 1fr);
+  }
 }

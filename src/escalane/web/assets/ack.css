@@ -1,98 +1,73 @@
-/* Responder page: phone-first, state-led, one action. Error page panel. */
-
+/* Responder page, opened on a phone from a message: where, who, one button. */
 .page-responder main {
-  width: min(100%, 32rem);
-  min-height: 0;
-  padding: 0 0 max(var(--space-10), env(safe-area-inset-bottom));
+  display: flex;
 }
 
-.page-responder .site-footer {
-  display: none;
+.page-responder .page {
+  display: flex;
+  max-width: none;
+  padding: 0;
 }
 
-.responder-card {
-  display: grid;
-  gap: var(--space-5);
-}
-
-.responder-card > :not(.responder-band) {
-  margin-inline: max(var(--gutter), env(safe-area-inset-left));
-}
-
-/* The band is the lamp at full size: lit while someone is needed. */
-.responder-band {
-  padding: var(--space-6) max(var(--gutter), env(safe-area-inset-left)) var(--space-6);
-  color: var(--ink);
+.page-responder article {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
   background: var(--surface);
-  border-bottom: var(--hairline) solid var(--line);
 }
 
-.alarm-state-triggered > .responder-band {
-  color: var(--on-warning);
-  background: var(--warning-fill);
-  border-bottom-color: var(--warning-fill);
+.responder-band,
+.responder-panel {
+  padding-inline: max(var(--gutter), (100% - 36rem) / 2);
 }
 
-.alarm-state-acknowledged > .responder-band {
-  color: var(--caution);
-  background: var(--caution-wash);
-  border-bottom-color: var(--caution-line);
+.responder-band {
+  padding-block: var(--space-6);
+  border-bottom: 1px solid var(--line);
 }
 
-.responder-state {
-  margin-bottom: var(--space-5);
-}
-
-.alarm-state-triggered .responder-state .status {
-  padding-inline: 0;
-  border-color: transparent;
-}
-
-.responder-kicker {
-  margin: 0 0 var(--space-1);
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  font-weight: 700;
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-}
-
-.responder-band h1,
-.responder-title {
-  margin: 0;
-  color: inherit;
-  font-size: var(--text-3xl);
-  letter-spacing: -0.025em;
+.responder-band h1 {
+  margin-block: var(--space-1) var(--space-3);
+  font-size: clamp(2.25rem, 1.5rem + 4.5vw, 3.5rem);
+  letter-spacing: -0.02em;
+  line-height: 1.02;
   overflow-wrap: anywhere;
 }
 
+.responder-since,
 .responder-person {
-  margin: var(--space-2) 0 0;
   font-size: var(--text-lg);
 }
 
-.responder-context {
-  display: grid;
-  margin: 0;
+.responder-person {
+  font-weight: 650;
 }
 
-.responder-context > div {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-1) var(--space-4);
-  padding-bottom: var(--space-3);
-  border-bottom: var(--hairline) solid var(--line);
+.responder-open .responder-band {
+  color: var(--on-call);
+  background: var(--call);
 }
 
-.responder-context dt {
-  margin: 0;
+.responder-yours .responder-band,
+.responder-taken .responder-band {
+  color: var(--on-held);
+  background: var(--held);
 }
 
-.responder-context dd {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
+.responder-panel {
+  flex: 1;
+  padding-block: var(--space-6) max(var(--space-6), env(safe-area-inset-bottom));
+}
+
+.responder-panel .notice {
+  background: var(--canvas);
+}
+
+.responder-answer strong {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-size: var(--text-2xl);
+  line-height: 1.15;
 }
 
 .responder-form {
@@ -100,128 +75,31 @@
   gap: var(--space-4);
 }
 
-.responder-instruction {
-  margin: 0;
-  color: var(--ink-2);
+.responder-button {
+  width: 100%;
+  min-height: 4.5rem;
+  font-size: var(--text-xl);
 }
 
 .responder-extra summary {
   display: inline-flex;
-  min-height: var(--touch-target);
+  min-height: var(--control);
   align-items: center;
-  gap: var(--space-2);
-  color: var(--ink-2);
-  font-weight: 700;
+  color: var(--accent);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
   cursor: pointer;
-  list-style: none;
-}
-
-.responder-extra summary::-webkit-details-marker {
-  display: none;
-}
-
-.responder-extra summary::before {
-  display: inline-grid;
-  width: 1.25rem;
-  height: 1.25rem;
-  place-items: center;
-  border: var(--hairline) solid var(--line-strong);
-  border-radius: var(--radius-1);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: 1;
-  content: "+";
-}
-
-.responder-extra[open] summary::before {
-  content: "\2212";
 }
 
 .responder-extra label {
   margin-top: var(--space-3);
 }
 
-.responder-extra input,
-.responder-extra textarea {
-  min-height: var(--touch-target);
-  font-size: 1rem;
-}
-
-.responder-control {
-  width: 100%;
-  min-height: 3.75rem;
-  font-size: var(--text-lg);
-  font-weight: 800;
-}
-
-.completion-message {
-  margin: 0;
-  padding: var(--space-4);
-  background: var(--surface);
-  border: var(--hairline) solid var(--line);
-  border-left: var(--rule) solid var(--ink);
-  border-radius: var(--radius-2);
-}
-
-.completion-message > * {
-  display: block;
-}
-
-.completion-message.is-yours > strong::before {
-  margin-right: var(--space-2);
-  content: "✓";
-}
-
-.responder-card > .notice {
-  margin-bottom: 0;
-}
-
-@media (width > 40rem) {
-  .page-responder main {
-    padding-top: var(--space-10);
-  }
-
-  .responder-band {
-    border: var(--hairline) solid var(--line);
-    border-radius: var(--radius-2);
-  }
-
-  .responder-card > :not(.responder-band),
-  .responder-band {
-    margin-inline: 0;
-  }
-
-  .responder-band {
-    padding-inline: var(--space-6);
-  }
-}
-
-/* ——— Error page ——— */
-.error-panel {
-  max-width: 40rem;
-  margin: var(--space-6) auto 0;
-  border-top: var(--rule) solid var(--warning);
-}
-
-.error-panel h1 {
-  font-size: var(--text-2xl);
-}
-
-.error-panel p {
-  color: var(--ink-2);
-}
-
-.error-reference {
-  display: grid;
-  gap: var(--space-1);
-  font-size: var(--text-sm);
-}
-
-.error-reference span {
-  color: var(--ink-3);
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  font-weight: 700;
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
+/* Used in a hurry and on phones: nothing smaller than a fingertip. */
+.page-responder .theme-toggle,
+.page-responder .language-form select,
+.page-responder .language-form .button {
+  min-width: var(--control);
+  min-height: var(--control);
 }

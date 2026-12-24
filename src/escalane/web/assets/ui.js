@@ -3,6 +3,7 @@
   let drawerOpener = null;
   let drawerRequest = null;
   let formDirty = false;
+  let lastListUse = 0;
 
   function markInterfaceReady() {
     document.body.classList.add("motion-settled", "js-ready");
@@ -73,6 +74,12 @@
   function localizeTime(element) {
     const value = new Date(element.dateTime);
     if (Number.isNaN(value.valueOf())) return;
+    if (element.hasAttribute("data-clock")) {
+      const time = value.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      const today = value.toDateString() === new Date().toDateString();
+      element.textContent = today ? time : `${value.toLocaleDateString()} ${time}`;
+      return;
+    }
     if (!element.hasAttribute("data-relative")) { element.textContent = value.toLocaleString(); return; }
     // Same format as the server, but it keeps counting while the page stays open.
     const minutes = Math.max(0, Math.floor((Date.now() - value.valueOf()) / 60000));
@@ -80,8 +87,18 @@
     element.title = value.toLocaleString();
   }
 
+  // The way to the next step fills up while the page stays open.
+  function fillLane(track) {
+    const from = Date.parse(track.dataset.fillFrom);
+    const share = (Date.now() - from) / (Date.parse(track.dataset.fillTo) - from);
+    if (Number.isFinite(share)) track.setAttribute("width", `${Math.round(100 * Math.min(1, Math.max(0, share)))}%`);
+  }
+
   function initializeRelativeTimes() {
-    window.setInterval(() => document.querySelectorAll("time[data-relative]").forEach(localizeTime), 15000);
+    window.setInterval(() => {
+      document.querySelectorAll("time[data-relative]").forEach(localizeTime);
+      document.querySelectorAll("[data-fill-from]").forEach(fillLane);
+    }, 5000);
   }
 
   // Says how old the data is, and never claims to be live when the server is out of reach.
@@ -104,7 +121,7 @@
       else {
         // Announcing every tick would drown a screen reader, so only changes of state are read out.
         text?.setAttribute("aria-hidden", "true");
-        show(pill.dataset.live.replace("{seconds}", String(Math.floor((Date.now() - confirmedAt) / 1000))), false);
+        show(pill.dataset.liveText.replace("{seconds}", String(Math.floor((Date.now() - confirmedAt) / 1000))), false);
         return;
       }
       text?.removeAttribute("aria-hidden");
@@ -116,6 +133,49 @@
       failed: () => { failures += 1; render(); },
       sessionEnded: () => { ended = true; render(); },
     };
+  }
+
+  const liveParts = (root) => Array.from(root.querySelectorAll("[data-live]"));
+  const alarmList = () => document.querySelector('[data-live="list"]');
+
+  // Rows must not move under a hand that is about to press something.
+  function isListInUse() {
+    return formDirty || Boolean(document.querySelector("dialog[open]")) || selectedAlarms().length > 0 || Date.now() - lastListUse < 10000;
+  }
+
+  // Fetches the page again and exchanges the parts that show alarms. While somebody works in
+  // the list, only the head line changes, and a notice offers the rest.
+  function refreshAlarms(notice, connection, changed) {
+    fetch(window.location.href, { credentials: "same-origin", headers: { "X-Requested-With": "EscalaneUI" } })
+      .then((response) => {
+        if (!response.ok) throw new Error("worklist response failed");
+        return response.text();
+      })
+      .then((page) => {
+        const incoming = new DOMParser().parseFromString(page, "text/html");
+        const parts = new Map(liveParts(incoming).map((part) => [part.dataset.live, part]));
+        if (!parts.has("list")) throw new Error("worklist fragment missing");
+        const inUse = isListInUse();
+        const headline = document.querySelector('[data-live="call"] h1')?.textContent;
+        const focused = document.activeElement?.closest?.(".alarm-row")?.dataset.drawerUrl;
+        liveParts(document).forEach((part) => {
+          const next = parts.get(part.dataset.live);
+          if (!next || (inUse && part.dataset.live === "list")) return;
+          next.querySelectorAll("time[datetime]").forEach(localizeTime);
+          part.replaceWith(next);
+        });
+        document.querySelector(".call")?.classList.toggle("is-lit", Boolean(incoming.querySelector(".call.is-lit")));
+        document.title = incoming.title;
+        const spoken = document.querySelector("[data-live-announcement]");
+        const current = document.querySelector('[data-live="call"] h1')?.textContent;
+        if (spoken && current !== headline) spoken.textContent = current;
+        if (inUse) { if (changed) notice.hidden = false; return; }
+        notice.hidden = true;
+        connection.succeeded(true);
+        updateSelection();
+        if (focused) Array.from(document.querySelectorAll(".alarm-row")).find((row) => row.dataset.drawerUrl === focused)?.querySelector("a")?.focus();
+      })
+      .catch(connection.failed);
   }
 
   function poll(notice, connection) {
@@ -134,8 +194,11 @@
       let payload = null;
       try { payload = request.status === 200 ? JSON.parse(request.responseText) : null; } catch { /* An HTML page, for example from a proxy. */ }
       if (!payload?.revision) { connection.failed(); return; }
-      connection.succeeded(payload.revision === notice.dataset.revision);
-      if (payload.revision !== notice.dataset.revision) notice.hidden = false;
+      const shown = alarmList()?.dataset || {};
+      const changed = payload.revision !== shown.revision;
+      connection.succeeded(!changed);
+      // Pages that went out do not change an alarm, so the lanes say when they need a new look.
+      if (changed || Date.parse(shown.staleAfter) <= Date.now()) refreshAlarms(notice, connection, changed);
     };
     request.send();
   }
@@ -143,7 +206,11 @@
   function initializeNavigation() {
     const navigation = document.querySelector(".admin-nav");
     if (!(navigation instanceof HTMLDetailsElement)) return;
-    const mobile = window.matchMedia("(max-width: 60rem)");
+    const mobile = window.matchMedia("(max-width: 74rem)");
+    // Filters fold away on phones, so that the alarms come first. Active ones stay in sight.
+    document.querySelectorAll('[data-collapse-narrow]:not([data-collapse-narrow="keep"])').forEach((box) => {
+      if (window.matchMedia("(max-width: 40rem)").matches) box.removeAttribute("open");
+    });
     const sync = () => mobile.matches ? navigation.removeAttribute("open") : navigation.setAttribute("open", "");
     sync();
     mobile.addEventListener?.("change", sync);
@@ -197,27 +264,37 @@
     });
   }
 
-  function initializeSelectionBar() {
+  const alarmBoxes = () => Array.from(document.querySelectorAll('input[type="checkbox"][name="alarm_id"]'));
+  const selectedAlarms = () => alarmBoxes().filter((box) => box.checked);
+
+  function updateSelection() {
     const bar = document.querySelector("[data-selection-bar]");
     const output = document.querySelector("[data-selection-count]");
-    const checkboxes = document.querySelectorAll('.worklist-table input[type="checkbox"][name="alarm_id"]');
-    if (!(bar instanceof HTMLFieldSetElement) || !(output instanceof HTMLElement) || !checkboxes.length) return;
-    const update = () => {
-      const selected = Array.from(checkboxes).filter((checkbox) => checkbox.checked);
-      output.textContent = String(selected.length);
-      bar.hidden = selected.length === 0;
-      document.querySelectorAll(".alarm-row").forEach((row) => row.classList.toggle("selected", Boolean(row.querySelector('input[name="alarm_id"]:checked'))));
-    };
-    checkboxes.forEach((checkbox) => checkbox.addEventListener("change", update));
+    if (!bar || !output) return;
+    const count = selectedAlarms().length;
+    output.textContent = String(count);
+    bar.hidden = count === 0;
+    alarmBoxes().forEach((box) => box.closest(".alarm-row")?.classList.toggle("selected", box.checked));
+  }
+
+  function initializeSelectionBar() {
+    document.addEventListener("change", (event) => { if (event.target.name === "alarm_id") updateSelection(); });
     document.querySelector("[data-clear-selection]")?.addEventListener("click", () => {
-      checkboxes.forEach((checkbox) => { checkbox.checked = false; });
-      update();
+      alarmBoxes().forEach((box) => { box.checked = false; });
+      updateSelection();
     });
-    update();
+    updateSelection();
+  }
+
+  // The language takes effect on choice; the button is there for pages without JavaScript.
+  function initializeLanguageChoice() {
+    document.querySelectorAll(".language-form select").forEach((select) => {
+      select.addEventListener("change", () => select.form.requestSubmit());
+    });
   }
 
   function focusDrawerContent(drawer) {
-    drawer.querySelector("h2[tabindex]")?.focus();
+    drawer.querySelector("[data-drawer-title]")?.focus();
   }
 
   function openDrawer(trigger) {
@@ -290,19 +367,19 @@
   function initializeDrawer() {
     const drawer = document.querySelector("#alarm-drawer");
     if (!(drawer instanceof HTMLDialogElement)) return;
-    document.querySelectorAll(".alarm-row[data-drawer-url]").forEach((row) => {
-      row.addEventListener("click", (event) => {
-        if (event.target.closest("input, label, button, select, textarea")) return;
-        if (event.target.closest("a")) event.preventDefault();
-        openDrawer(row);
-      });
-      row.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && !event.target.closest("input, button, a")) {
-          event.preventDefault();
-          openDrawer(row);
-        }
-      });
+    // One listener for all rows, because the list is exchanged while the page stays open.
+    // The room is a link, so the keyboard gets here through its click as well.
+    document.addEventListener("click", (event) => {
+      const row = event.target.closest(".alarm-row[data-drawer-url]");
+      if (!row || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      if (event.target.closest("input, label, button, select, textarea")) return;
+      if (String(window.getSelection())) return;
+      event.preventDefault();
+      openDrawer(row);
     });
+    ["pointermove", "pointerdown", "keydown", "wheel"].forEach((type) => document.addEventListener(type, (event) => {
+      if (event.target.closest?.("[data-worklist]")) lastListUse = Date.now();
+    }, { passive: true }));
     drawer.addEventListener("click", (event) => {
       if (event.target.closest("[data-drawer-close]")) drawer.close();
       const older = event.target.closest("[data-older-activity]");
@@ -316,7 +393,7 @@
       drawerRequest = null;
       formDirty = false;
       drawer.querySelector("[data-drawer-content]")?.replaceChildren();
-      if (drawerOpener instanceof HTMLElement) drawerOpener.focus();
+      drawerOpener?.querySelector("a")?.focus();
       drawerOpener = null;
     });
   }
@@ -343,6 +420,7 @@
   initializeDialogs();
   initializeRelativeTimes();
   initializeSelectionBar();
+  initializeLanguageChoice();
   document.addEventListener("input", markFormDirty);
   document.addEventListener("submit", handleSubmit);
   document.addEventListener("click", handleDialogClick);

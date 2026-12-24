@@ -1,146 +1,140 @@
 {% extends "base.html" %}
-{% from "macros.html" import status_badge, flash_notice %}
-{% block title %}{{ t('worklist') }} · {{ t('product_name') }}{% endblock %}
+{% from "macros.html" import status_badge, flash_notice, lane, whereabouts %}
+{% block title %}{% if counts.triggered %}({{ counts.triggered }}) {% endif %}{{ t('alarms') }} · {{ t('product_name') }}{% endblock %}
 {% block body_class %}page-worklist{% endblock %}
+{% block banner %}
+<div class="call{% if counts.triggered %} is-lit{% endif %}">
+  <div data-live="call">
+    <h1>{% if counts.triggered == 0 %}{{ t('call_none') }}{% elif counts.triggered == 1 %}{{ t('call_one') }}{% else %}{{ t('call_many', count=counts.triggered) }}{% endif %}</h1>
+    {% if not longest %}<p>{{ t('call_none_help') }}</p>{% else %}<p>{{ t('call_longest') }} <time datetime="{{ longest.created_at_iso }}" data-relative>{{ longest.created_at }}</time>: <a href="{{ longest.detail_url }}">{{ longest.room if longest.room != '-' else t('room_unknown') }}</a>, {{ longest.person if longest.person != '-' else t('person_unknown') }}</p>{% endif %}
+  </div>
+  <p class="live-pill" data-connection role="status"
+    data-live-text="{{ t('live_updated') }}" data-offline="{{ t('connection_lost') }}" data-expired="{{ t('session_ended') }}">
+    <span data-connection-text>{{ t('loaded_once') }}</span>
+  </p>
+</div>
+{% endblock %}
 {% block content %}
-<header class="page-heading worklist-heading">
-  <div>
-    <h1>{{ t('worklist') }}</h1>
-    <p class="page-summary">{{ t('worklist_help') }}</p>
-  </div>
-  <div class="worklist-utilities">
-    <p class="page-freshness live-pill" data-connection role="status"
-      data-live="{{ t('live_updated') }}" data-offline="{{ t('connection_lost') }}" data-expired="{{ t('session_ended') }}">
-      <span class="live-dot" aria-hidden="true"></span>
-      <span data-connection-text>{{ t('loaded_once') }}</span>
-    </p>
-    <div class="export-controls" aria-label="{{ t('export') }}">
-      <a class="button button-quiet button-small" href="{{ export_csv_url }}">{{ t('export_csv') }}</a>
-      <a class="button button-quiet button-small" href="{{ export_json_url }}">{{ t('export_json') }}</a>
-    </div>
-  </div>
-</header>
-
+<p class="visually-hidden" role="status" data-live-announcement></p>
+<div data-live="warning">{% if worker_missing %}<p class="notice notice-error" role="alert"><strong>{{ t('worker_missing') }}</strong><a href="/admin/system?lang={{ locale }}">{{ t('system') }}</a></p>{% endif %}</div>
 {{ flash_notice(flash, t) }}
 
-{% if counts %}
-<p class="status-all"><a href="{{ all_statuses_url }}" {% if not filters.status %}aria-current="page"{% endif %}>{{ t('all_statuses') }}</a></p>
-<dl class="status-summary" aria-label="{{ t('alarm_counts') }}">
-  {% for status, count in counts.items() %}
-  <div class="summary-{{ status }}{% if count %} is-lit{% endif %}{% if filters.status == status %} is-active{% endif %}">
-    <dt><a href="{{ status_urls[status] }}" {% if filters.status == status %}aria-current="page"{% endif %}>{{ t(status) }}</a></dt>
-    <dd><span class="summary-count">{{ count }}</span><span class="summary-note">{{ t('summary_' ~ status) }}</span></dd>
-  </div>
-  {% endfor %}
-</dl>
-{% endif %}
-
-<form class="filters" method="get" action="/admin" data-worklist-filters>
+<details class="filter-box" open data-collapse-narrow{% if filters.search or filters.status or filters.severity %}="keep"{% endif %}>
+<summary>{{ t('search_and_filter') }}</summary>
+<form class="filters" method="get" action="/admin">
   <input type="hidden" name="lang" value="{{ locale }}">
-  {% if filters.status %}<input type="hidden" name="status" value="{{ filters.status }}">{% endif %}
-  {% if filters.severity %}<input type="hidden" name="severity" value="{{ filters.severity }}">{% endif %}
-  <div class="filter-field filter-field-search">
+  <div class="filter-search">
     <label for="search">{{ t('search_alarms') }}</label>
-    <div class="search-control">
-      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m15.5 15.5 5 5"></path></svg>
-      <input id="search" name="search" type="search" maxlength="120" value="{{ filters.search|default('') }}" placeholder="{{ t('search_hint') }}" data-search-shortcut>
-      <kbd aria-hidden="true">⌘K</kbd>
-    </div>
+    <input id="search" name="search" type="search" maxlength="120" value="{{ filters.search }}" placeholder="{{ t('search_hint') }}" data-search-shortcut>
   </div>
-  <div class="filter-field">
-  <span class="filter-label" id="severity-filter-label">{{ t('severity') }}</span>
-  <div class="severity-filter" role="group" aria-labelledby="severity-filter-label">
-    <a href="{{ all_severities_url }}" {% if not filters.severity %}aria-current="page"{% endif %}>{{ t('all') }}</a>
-    {% for severity in ('P0', 'P1', 'P2') %}<a href="{{ severity_urls[severity] }}" {% if filters.severity == severity %}aria-current="page"{% endif %}>{{ severity }}</a>{% endfor %}
+  <div>
+    <label for="status">{{ t('status') }}</label>
+    <select id="status" name="status">
+      <option value="">{{ t('all') }}</option>
+      {% for status in statuses %}<option value="{{ status }}"{% if filters.status == status %} selected{% endif %}>{{ t(status) }}</option>{% endfor %}
+    </select>
   </div>
+  <div>
+    <label for="severity">{{ t('severity') }}</label>
+    <select id="severity" name="severity">
+      <option value="">{{ t('all') }}</option>
+      {% for severity in severities %}<option{% if filters.severity == severity %} selected{% endif %}>{{ severity }}</option>{% endfor %}
+    </select>
   </div>
-  <div class="filter-field">
+  <div>
     <label for="sort-by">{{ t('sort_by') }}</label>
     <select id="sort-by" name="sort_by">
-      <option value="created_at" {% if filters.sort_by == 'created_at' %}selected{% endif %}>{{ t('age') }}</option>
-      <option value="status" {% if filters.sort_by == 'status' %}selected{% endif %}>{{ t('status') }}</option>
-      <option value="severity" {% if filters.sort_by == 'severity' %}selected{% endif %}>{{ t('severity') }}</option>
+      <option value="created_at"{% if filters.sort_by == 'created_at' %} selected{% endif %}>{{ t('time') }}</option>
+      <option value="severity"{% if filters.sort_by == 'severity' %} selected{% endif %}>{{ t('severity') }}</option>
     </select>
   </div>
-  <div class="filter-field">
+  <div>
     <label for="order">{{ t('order') }}</label>
     <select id="order" name="order">
-      <option value="desc" {% if filters.order == 'desc' %}selected{% endif %}>{{ t('newest_first') if filters.sort_by == 'created_at' else t('most_urgent_first') }}</option>
-      <option value="asc" {% if filters.order == 'asc' %}selected{% endif %}>{{ t('oldest_first') if filters.sort_by == 'created_at' else t('least_urgent_first') }}</option>
+      <option value="desc"{% if filters.order == 'desc' %} selected{% endif %}>{{ t('newest_first') if filters.sort_by == 'created_at' else t('most_urgent_first') }}</option>
+      <option value="asc"{% if filters.order == 'asc' %} selected{% endif %}>{{ t('oldest_first') if filters.sort_by == 'created_at' else t('least_urgent_first') }}</option>
     </select>
   </div>
-  <button class="button button-primary filter-submit" type="submit">{{ t('apply_filters') }}</button>
+  <button class="button" type="submit">{{ t('apply_filters') }}</button>
+  {% if filters.search or filters.status or filters.severity %}<a class="filter-reset" href="{{ reset_url }}">{{ t('reset_filters') }}</a>{% endif %}
 </form>
+</details>
 
-<p class="polling-notice notice notice-info" data-poll-url="{{ poll_url|default('') }}" data-poll-interval="{{ poll_interval|default(0) }}" data-revision="{{ revision|default('') }}" hidden aria-live="polite">
-  <span>{{ t('refresh_available') }}</span>
+<p class="polling-notice notice" data-poll-url="{{ poll_url }}" data-poll-interval="{{ poll_interval }}" hidden role="status">
+  <strong>{{ t('refresh_available') }}</strong>
   <button class="button button-primary button-small" type="button" data-poll-refresh>{{ t('refresh') }}</button>
 </p>
 
-<form method="post" action="/admin/alarms/bulk?lang={{ locale }}">
+<form method="post" action="/admin/alarms/bulk?lang={{ locale }}" data-worklist>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {# Enter in a text field or on a checkbox presses the first submit button. Outside a dialog
      this one does nothing. A disabled one would not help: for a checkbox, Chrome goes on to
-     the next button, and that would acknowledge the selection. #}
+     the next button, and that would acknowledge an alarm. #}
   <button type="submit" formmethod="dialog" formnovalidate hidden></button>
-  <div class="table-scroll" role="region" tabindex="0" aria-label="{{ t('worklist') }}">
-    <table class="worklist-table" role="table">
-      <caption class="visually-hidden">{{ t('worklist') }}</caption>
-      <thead role="rowgroup">
-        <tr role="row">
-          <th scope="col" role="columnheader"><span class="visually-hidden">{{ t('select') }}</span></th>
-          <th scope="col" role="columnheader">{{ t('status') }}</th>
-          <th scope="col" role="columnheader">{{ t('age') }}</th>
-          <th scope="col" role="columnheader">{{ t('person') }}</th>
-          <th scope="col" role="columnheader">ID</th>
-          <th scope="col" role="columnheader">{{ t('source') }}</th>
-          <th scope="col" role="columnheader">{{ t('severity') }}</th>
-          <th scope="col" role="columnheader">{{ t('owner') }}</th>
-          <th scope="col" role="columnheader"><span class="visually-hidden">{{ t('open') }}</span></th>
-        </tr>
-      </thead>
-      <tbody role="rowgroup">
-        {% for alarm in alarms|default([]) %}
-        <tr role="row" class="alarm-row alarm-row-{{ alarm.status }} severity-row-{{ alarm.severity|lower }}" tabindex="0" data-drawer-url="/admin/alarms/{{ alarm.id }}/drawer?lang={{ locale }}">
-          <td role="cell" class="cell-select">
-            <input aria-label="{{ t('select_alarm', id=alarm.short_id) }}" type="checkbox" name="alarm_id" value="{{ alarm.id }}">
-          </td>
-          <td role="cell" class="cell-status">{{ status_badge(alarm.status, t) }}</td>
-          <td role="cell" class="cell-age"><time datetime="{{ alarm.created_at_iso }}" data-relative>{{ alarm.created_at }}</time></td>
-          <td role="cell" class="who-cell"><strong>{{ alarm.person }}</strong><span>{{ alarm.room }}</span></td>
-          <td role="cell" class="cell-id"><a class="alarm-id" href="{{ alarm.detail_url }}">{{ alarm.short_id }}</a></td>
-          <td role="cell" class="cell-source">{{ alarm.source }}</td>
-          <td role="cell" class="cell-severity"><span class="severity severity-{{ alarm.severity|lower }}">{{ alarm.severity }}</span></td>
-          <td role="cell" class="cell-owner{% if not alarm.acked %} is-unassigned{% endif %}">{{ alarm.owner or (t('responder_without_name') if alarm.acked else t('unassigned')) }}</td>
-          <td role="cell" class="chevron-cell"><a class="row-link" href="{{ alarm.detail_url }}" aria-label="{{ t('open_alarm', id=alarm.short_id) }}">›</a></td>
-        </tr>
-        {% else %}
-        <tr role="row">
-          <td role="cell" class="empty-cell" colspan="9">
-            <strong>{{ t('no_alarms') }}</strong>
-            <span>{{ t('no_alarms_help') }}</span>
-          </td>
-        </tr>
+  <div data-live="list" data-revision="{{ revision }}" data-stale-after="{{ stale_after }}">
+    {% for section in sections %}
+    {% if section.rows or filters.status or (section.status == 'triggered' and (filters.search or filters.severity)) %}
+    <section class="alarm-section" aria-labelledby="section-{{ section.status }}">
+      <h2 id="section-{{ section.status }}"><span class="section-count count-{{ section.status }}">{{ section.rows|length }}{% if section.all_url %}+{% endif %}</span> {{ t('section_' ~ section.status) }}</h2>
+      {% if section.rows %}
+      <ul class="alarm-list">
+        {% for alarm in section.rows %}
+        <li class="alarm-row" data-drawer-url="/admin/alarms/{{ alarm.id }}/drawer?lang={{ locale }}">
+          <label class="cell-select"><input type="checkbox" name="alarm_id" value="{{ alarm.id }}"><span class="visually-hidden">{{ t('select_alarm', id=alarm.room ~ ', ' ~ alarm.person) }}</span></label>
+          <div class="cell-where">{{ whereabouts(alarm, 'h3', t, url=alarm.detail_url) }}</div>
+          <div class="cell-lane">{{ lane(alarm.lane, t) }}</div>
+          <p class="cell-wait"><time datetime="{{ alarm.created_at_iso }}" data-relative>{{ alarm.created_at }}</time><span>{{ t('since') }} <time datetime="{{ alarm.created_at_iso }}" data-clock>{{ alarm.created_at_iso[11:16] }} UTC</time></span><span class="severity severity-{{ alarm.severity|lower }}">{{ alarm.severity }}</span></p>
+          <div class="cell-action">{% if alarm.status == 'triggered' %}<button class="button button-primary" type="submit" formaction="{{ alarm.ack_url }}" formnovalidate>{{ t('acknowledge') }}<span class="visually-hidden">: {{ alarm.room }}</span></button>{% else %}<a class="button" href="{{ alarm.detail_url }}">{{ t('open') }}<span class="visually-hidden">: {{ alarm.room }}</span></a>{% endif %}</div>
+        </li>
         {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% if alarms %}
-  <fieldset class="bulk-actions" data-selection-bar>
-    <legend><span data-selection-count aria-live="polite">0</span> {{ t('selected_alarms') }}</legend>
-    <div class="bulk-grid">
-      <button class="button button-primary" type="submit" name="action" value="ack" formnovalidate>{{ t('acknowledge') }}</button>
-      <button class="button button-quiet" type="submit" name="action" value="resolve" formnovalidate>{{ t('resolve') }}</button>
-      <div class="bulk-reason">
-        <label class="visually-hidden" for="bulk-reason">{{ t('reason') }} {{ t('required_for_cancel') }}</label>
-        <input id="bulk-reason" name="reason" maxlength="2000" required placeholder="{{ t('reason_required_for_cancel') }}">
+      </ul>
+      {% if section.all_url and not filters.status %}<p class="section-more"><a href="{{ section.all_url }}">{{ t('show_all', count=section.total) }}</a></p>{% endif %}
+      {% else %}
+      <p class="section-empty">{{ t('no_alarms') }}</p>
+      {% endif %}
+    </section>
+    {% endif %}
+    {% endfor %}
+    {% if closed is not none %}
+    <section class="alarm-section" aria-labelledby="section-closed">
+      <h2 id="section-closed">{{ t('section_closed') }}</h2>
+      {% if closed %}
+      <div class="table-scroll">
+      <table class="closed-table">
+        <thead><tr><th scope="col">{{ t('room') }}</th><th scope="col">{{ t('person') }}</th><th scope="col">{{ t('created') }}</th><th scope="col">{{ t('answered_after') }}</th><th scope="col">{{ t('result') }}</th></tr></thead>
+        <tbody>
+          {% for alarm in closed %}
+          <tr class="alarm-row" data-drawer-url="/admin/alarms/{{ alarm.id }}/drawer?lang={{ locale }}">
+            <td><a href="{{ alarm.detail_url }}">{{ alarm.room if alarm.room != '-' else t('room_unknown') }}</a></td>
+            <td>{{ alarm.person if alarm.person != '-' else t('person_unknown') }}</td>
+            <td><time datetime="{{ alarm.created_at_iso }}">{{ alarm.created_at_iso[:16]|replace('T', ' ') }} UTC</time></td>
+            <td>{{ alarm.answered_after or t('not_answered') }}</td>
+            <td>{% if alarm.closed_by %}{{ t('closed_by_' ~ alarm.status, name=alarm.closed_by) }}{% else %}{{ t(alarm.status) }}{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
       </div>
-      <button class="button button-quiet" type="submit" name="action" value="cancel">{{ t('cancel_alarm') }}</button>
-      <button class="button button-quiet" type="button" data-clear-selection>{{ t('clear_selection') }}</button>
-    </div>
+      {% else %}
+      <p class="section-empty">{{ t('no_alarms') }}</p>
+      {% endif %}
+    </section>
+    {% endif %}
+  </div>
+  <fieldset class="bulk-actions" data-selection-bar>
+    <legend class="visually-hidden">{{ t('available_actions') }}</legend>
+    <p class="bulk-count"><span data-selection-count aria-live="polite">0</span> {{ t('selected_alarms') }}</p>
+    <button class="button button-primary" type="submit" name="action" value="ack" formnovalidate>{{ t('acknowledge') }}</button>
+    <button class="button" type="submit" name="action" value="resolve" formnovalidate>{{ t('resolve') }}</button>
+    <label class="visually-hidden" for="bulk-reason">{{ t('reason') }} {{ t('required_for_cancel') }}</label>
+    <input id="bulk-reason" name="reason" maxlength="2000" required placeholder="{{ t('reason_required_for_cancel') }}">
+    <button class="button button-danger" type="submit" name="action" value="cancel">{{ t('cancel_alarm') }}</button>
+    <button class="button button-quiet" type="button" data-clear-selection>{{ t('clear_selection') }}</button>
   </fieldset>
-  {% endif %}
 </form>
-{% if next_page_url %}<nav class="pagination" aria-label="{{ t('pagination') }}"><a class="button" href="{{ next_page_url }}">{{ t('next_page') }} <span aria-hidden="true">→</span></a></nav>{% endif %}
+<footer class="worklist-footer">
+  <p><a href="{{ export_csv_url }}">{{ t('export_csv') }}</a> <a href="{{ export_json_url }}">{{ t('export_json') }}</a></p>
+  {% if next_page_url %}<nav aria-label="{{ t('pagination') }}"><a class="button" href="{{ next_page_url }}">{{ t('next_page') }}</a></nav>{% endif %}
+</footer>
 <dialog id="alarm-drawer" class="alarm-drawer" aria-label="{{ t('alarm_details') }}"><div class="drawer-content" data-drawer-content></div></dialog>
 {% endblock %}

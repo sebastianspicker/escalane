@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +16,7 @@ class EnrichedAlarmContext(TypedDict):
     person_name: str | None
     room_label: str | None
     site_name: str | None
+    floor: NotRequired[str | None]
     severity: str
 
 
@@ -28,7 +29,7 @@ async def enrich_alarm_context(session: AsyncSession, alarm: Alarm) -> EnrichedA
     """
     row = (
         await session.execute(
-            select(Person.display_name, Room.label, Room.site_id, Site.name)
+            select(Person.display_name, Room.label, Room.site_id, Site.name, Room.floor)
             .select_from(Alarm)
             .outerjoin(Person, Person.id == Alarm.person_id)
             .outerjoin(Room, Room.id == Alarm.room_id)
@@ -36,8 +37,8 @@ async def enrich_alarm_context(session: AsyncSession, alarm: Alarm) -> EnrichedA
             .where(Alarm.id == alarm.id)
         )
     ).one_or_none()
-    person_display, room_display, room_site_id, site_display = (
-        row if row is not None else (None, None, None, None)
+    person_display, room_display, room_site_id, site_display, floor = (
+        row if row is not None else (None, None, None, None, None)
     )
     person_name = person_display if person_display is not None else alarm.person_id
     room_label = room_display if room_display is not None else alarm.room_id
@@ -48,5 +49,6 @@ async def enrich_alarm_context(session: AsyncSession, alarm: Alarm) -> EnrichedA
         person_name=person_name,
         room_label=room_label,
         site_name=site_name,
+        floor=floor,
         severity=alarm.severity,
     )

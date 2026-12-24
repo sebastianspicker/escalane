@@ -62,11 +62,14 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 - `make container-check` builds the image first and follows one alarm to its
   page. `make test-postgres-smoke` no longer falls back to `DATABASE_URL`.
 - A release refuses a tag that is already published.
-- Redesigned the operator console, responder page and static demo
-  ("dark cockpit"). Chrome is neutral, red marks
-  only triggered alarms, amber only acknowledged ones, and closed alarms stay
-  unlit. The interface uses self-hosted Atkinson Hyperlegible fonts (SIL
-  OFL), and phone layouts were reworked for the worklist and acknowledgement.
+- Redesigned the console, the responder page, the static demo, the icon and the
+  wordmark. A red head line says how many alarms wait for someone. Open alarms
+  show the room first and an escalation lane: who has been paged, what failed and
+  who is next. They stay above the closed ones on every page. The interface uses
+  the self-hosted font Atkinson Hyperlegible Next (SIL OFL).
+- The worklist renews itself and holds still while somebody works in it. It warns
+  when the worker is not running.
+- The console sorts by time or severity, because alarms are grouped by status.
 - Moved the application to a root `src/escalane` package with explicit
   packages for configuration, persistence, security, providers, features,
   web routes, and workers.

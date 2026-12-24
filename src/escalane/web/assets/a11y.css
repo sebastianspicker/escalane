@@ -1,23 +1,4 @@
-/* Reduced motion, forced colours, narrowest reflow. */
-
-@media (width <= 26rem) {
-  :root {
-    --gutter: var(--space-4);
-  }
-
-  h1 {
-    font-size: var(--text-xl);
-  }
-
-  .page-heading {
-    margin-bottom: var(--space-5);
-  }
-
-  .export-controls .button {
-    padding-inline: var(--space-2);
-  }
-}
-
+/* Reduced motion, forced colours, print. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -25,67 +6,65 @@
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
   }
 }
 
-/* Forced colours: meaning is carried by words and shape, so borders suffice. */
+/* Every state is also written out, so borders are enough to keep the parts apart. */
 @media (forced-colors: active) {
+  .call,
   .status,
   .severity,
+  .section-count,
   .nav-badge,
   .system-state,
-  .status-summary > div,
+  .alarm-list,
+  .alarm-head,
   .responder-band,
   .notice,
+  .plate,
   .table-scroll,
-  .definition-list,
-  .action-panel,
-  .auth-panel,
-  .form-panel,
-  .records-panel,
-  .editor-panel,
+  .lane-panel,
   .bulk-actions,
+  .live-pill.is-offline,
   dialog {
     border: 1px solid CanvasText;
   }
 
-  .status-triggered,
-  .summary-triggered.is-lit,
-  .alarm-state-triggered > .responder-band {
-    border-width: 3px;
+  .call.is-lit,
+  .head-triggered,
+  .responder-open .responder-band {
+    border-width: 4px;
   }
 
-  .status-acknowledged {
-    border-style: dashed;
-  }
-
-  .status > span:first-child,
-  .live-dot,
-  .lane-diagram span,
-  .lane-diagram {
-    background: CanvasText;
-    border-color: CanvasText;
+  .wordmark,
+  .lane-sent::before,
+  .lane-stop::before {
+    background: CanvasText !important;
     forced-color-adjust: none;
   }
 
-  .admin-nav a[aria-current="page"],
-  .section-nav a[aria-current="page"],
-  .severity-filter a[aria-current="page"],
-  .severity-filter label:has(input:checked) {
+  .lane-track rect {
+    fill: CanvasText;
+  }
+
+  [aria-current="page"],
+  .alarm-row.selected {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
 
-  .alarm-row.selected {
-    outline: 2px dashed Highlight;
-    outline-offset: -2px;
-  }
-
-  /* Focus has to win over the marks for the current page and for selected rows. */
-  a[aria-current]:focus-visible,
-  .alarm-row:focus-visible {
+  [aria-current]:focus-visible {
     outline: 4px solid CanvasText;
     outline-offset: -4px;
+  }
+}
+
+@media print {
+  .site-header,
+  .filters,
+  .bulk-actions,
+  .cell-action,
+  .cell-select {
+    display: none !important;
   }
 }

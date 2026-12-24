@@ -67,7 +67,7 @@ Where in the code:
 | `security/` | Validates device source IPs, outbound URLs, and webhook host allowlists |
 | `runtime/` | Provides an atomic Redis counter and rate-limit keys |
 | `providers/` | Transports requests to Zammad, SendXMS, Signal, and pinned webhook addresses, plus the simulation mocks |
-| `alarms/` | Owns triggers and their deduplication, lifecycle transitions, notes, bulk changes, the ordered outbox and its event types, alarm queries and exports, worklist counts, and history |
+| `alarms/` | Owns triggers and their deduplication, lifecycle transitions, escalation progress, notes, bulk changes, the ordered outbox and its event types, alarm queries and exports, worklist counts, and history |
 | `configuration/` | Owns master data, device upserts, escalation policy, seed import, and redacted administrative audit records |
 | `notifications/` | Owns escalation targets, payloads, delivery workflows, the shared webhook address resolution, audit records, retry classification, and recovery |
 | `operations/` | Provides readiness probes, metrics aggregates, and worker heartbeat snapshots |

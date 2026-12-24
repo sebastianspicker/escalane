@@ -5,6 +5,6 @@
   </div>
   <p class="history-status" tabindex="-1" role="status" aria-live="polite" data-history-status data-loading="{{ t('loading_activity') }}" data-error="{{ t('activity_load_error') }}" data-empty="{{ t('no_older_activity') }}"></p>
   <ol class="timeline" data-history-list>
-    {% for event in events %}<li tabindex="-1" data-history-event="{{ event.key }}"><time datetime="{{ event.at_iso }}">{{ event.at }}</time><span>{{ event.description }}</span></li>{% else %}<li data-history-empty>{{ t('no_records') }}</li>{% endfor %}
+    {% for event in events %}<li tabindex="-1" data-history-event="{{ event.key }}"><time datetime="{{ event.at_iso }}" data-clock>{{ event.at }}</time><span>{{ event.description }}</span></li>{% else %}<li data-history-empty>{{ t('no_records') }}</li>{% endfor %}
   </ol>
 </div>

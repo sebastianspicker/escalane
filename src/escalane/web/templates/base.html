@@ -5,8 +5,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#e9ebe8" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#121413" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#e6ebee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17222a" media="(prefers-color-scheme: dark)">
   <title>{% block title %}{{ t('product_name') }}{% endblock %}</title>
   <link rel="icon" href="/admin/assets/escalane-mark.svg" type="image/svg+xml">
   <link rel="preload" href="/admin/assets/atkinson-hyperlegible-next.woff2" as="font" type="font/woff2" crossorigin>
@@ -16,74 +16,39 @@
 <body class="{% if operator_name %}has-session {% endif %}{% block body_class %}{% endblock %}">
   <a class="skip-link" href="#content">{{ t('skip_to_content') }}</a>
   <header class="site-header">
-    <div class="utility-bar">
-      <div class="brand-cluster">
-        {% set home = worklist_url|default('/admin') %}
-        <{{ 'a' if home else 'span' }} class="brand"{% if home %} href="{{ home }}"{% endif %}>
-          <img src="/admin/assets/escalane-mark.svg" alt="" width="48" height="48">
-          <span class="brand-copy"><strong>{{ t('product_name') }}</strong>{% if operator_name %}<small>{{ t('operator_console') }}</small>{% endif %}</span>
-        </{{ 'a' if home else 'span' }}>
-        {% if simulation_enabled %}<span class="environment-label">{{ t('simulation') }}</span>{% endif %}
-      </div>
-      {% if not operator_name %}
-      <div class="session-tools">
-        {{ theme_toggle(t) }}
-        {% if locales and current_path|default('/admin') %}{{ language_select(locale, locales, t, current_path|default('/admin'), current_query|default([])) }}{% endif %}
-      </div>
-      {% endif %}
-    </div>
+    {% set home = worklist_url|default('/admin') %}
+    <{{ 'a' if home else 'span' }} class="brand"{% if home %} href="{{ home }}"{% endif %}><span class="wordmark" aria-hidden="true"></span><span class="visually-hidden">{{ t('product_name') }}</span></{{ 'a' if home else 'span' }}>
+    {% if simulation_enabled %}<span class="environment-label">{{ t('simulation') }}</span>{% endif %}
     {% if operator_name %}
     <details class="admin-nav" open>
-      <summary>
-        <span>{{ t('menu') }}</span>
-        {% if counts and counts.get('triggered', 0) %}<span class="nav-badge" aria-hidden="true">{{ counts.get('triggered') }}</span>{% endif %}
-      </summary>
+      <summary>{{ t('menu') }}{% if counts and counts.triggered %} <span class="nav-badge" data-live="badge-menu">{{ counts.triggered }}</span>{% endif %}</summary>
       <div class="admin-nav-body">
         <nav aria-label="{{ t('primary_navigation') }}">
-          <p class="nav-section-label">{{ t('operations') }}</p>
-          <a href="/admin" {% if current_path == '/admin' or current_path|default('') is string and current_path.startswith('/admin/alarms/') %}aria-current="page"{% endif %}>
-            <svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0v4l2 3H4l2-3V9M9.5 20h5"></path></svg>
-            <span>{{ t('alarms') }}</span>
-            {% if counts and counts.get('triggered', 0) %}<span class="nav-badge"><span class="visually-hidden">{{ t('triggered') }}: </span>{{ counts.get('triggered') }}</span>{% endif %}
-          </a>
-          <a href="/admin/activity" {% if current_path == '/admin/activity' %}aria-current="page"{% endif %}>
-            <svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14M5 9h14M5 14h9M5 19h6"></path></svg>
-            <span>{{ t('audit_log') }}</span>
-          </a>
-          <p class="nav-section-label">{{ t('manage') }}</p>
-          <a href="/admin/configuration/sites" {% if current_path|default('') is string and current_path.startswith('/admin/configuration') %}aria-current="page"{% endif %}>
-            <svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"></path><circle cx="16" cy="7" r="2"></circle><circle cx="10" cy="17" r="2"></circle></svg>
-            <span>{{ t('configuration') }}</span>
-          </a>
-          {% if simulation_enabled %}
-          <a href="/admin/simulation" {% if current_path == '/admin/simulation' %}aria-current="page"{% endif %}>
-            <svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"></path></svg>
-            <span>{{ t('simulation') }}</span>
-          </a>
-          {% endif %}
-          <a href="/admin/system" {% if current_path == '/admin/system' %}aria-current="page"{% endif %}>
-            <svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="6"></rect><rect x="4" y="14" width="16" height="6"></rect><path d="M8 7h.01M8 17h.01"></path></svg>
-            <span>{{ t('system') }}</span>
-          </a>
+          {% set here = current_path|default('')|string %}
+          <a href="/admin"{% if here == '/admin' or here.startswith('/admin/alarms/') %} aria-current="page"{% endif %}>{{ t('alarms') }}</a>
+          <a href="/admin/activity"{% if here == '/admin/activity' %} aria-current="page"{% endif %}>{{ t('audit_log') }}</a>
+          <a href="/admin/configuration/sites"{% if here.startswith('/admin/configuration') %} aria-current="page"{% endif %}>{{ t('configuration') }}</a>
+          {% if simulation_enabled %}<a href="/admin/simulation"{% if here == '/admin/simulation' %} aria-current="page"{% endif %}>{{ t('simulation') }}</a>{% endif %}
+          <a href="/admin/system"{% if here == '/admin/system' %} aria-current="page"{% endif %}>{{ t('system') }}</a>
         </nav>
         <div class="session-tools">
-          <p class="operator-name">
-            <span>{{ t('signed_in_as') }}</span>
-            <strong>{{ operator_name }}</strong>
-          </p>
-          <div class="session-controls">
-            {{ theme_toggle(t) }}
-            {% if locales %}{{ language_select(locale, locales, t, current_path|default('/admin'), current_query|default([])) }}{% endif %}
-            {% if logout_action %}
-            <form class="logout-form" method="post" action="{{ logout_action }}">
-              {% if csrf_token %}<input type="hidden" name="csrf_token" value="{{ csrf_token }}">{% endif %}
-              <button class="button button-quiet button-small" type="submit">{{ t('sign_out') }}</button>
-            </form>
-            {% endif %}
-          </div>
+          <p class="operator-name"><span class="visually-hidden">{{ t('signed_in_as') }}</span> {{ operator_name }}</p>
+          {{ theme_toggle(t) }}
+          {% if locales %}{{ language_select(locale, locales, t, current_path|default('/admin'), current_query|default([])) }}{% endif %}
+          {% if logout_action %}
+          <form class="logout-form" method="post" action="{{ logout_action }}">
+            {% if csrf_token %}<input type="hidden" name="csrf_token" value="{{ csrf_token }}">{% endif %}
+            <button class="button button-quiet button-small" type="submit">{{ t('sign_out') }}</button>
+          </form>
+          {% endif %}
         </div>
       </div>
     </details>
+    {% else %}
+    <div class="session-tools">
+      {{ theme_toggle(t) }}
+      {% if locales and current_path|default('/admin') %}{{ language_select(locale, locales, t, current_path|default('/admin'), current_query|default([])) }}{% endif %}
+    </div>
     {% endif %}
   </header>
   {% if operator_name and current_path|default('') is string and current_path.startswith('/admin/configuration') %}
@@ -96,7 +61,10 @@
     <a href="/admin/configuration/import" {% if current_path == '/admin/configuration/import' %}aria-current="page"{% endif %}>{{ t('import') }}</a>
   </nav>
   {% endif %}
-  <main id="content" tabindex="-1">{% block content %}{% endblock %}</main>
-  {% if not operator_name %}<footer class="site-footer"><span class="site-footer-brand"><strong>{{ t('product_name') }}</strong> {{ t('brand_tagline') }}</span><span>{{ t('public_alpha_notice') }}</span></footer>{% endif %}
+  <main id="content" tabindex="-1">
+    {% block banner %}{% endblock %}
+    <div class="page">{% block content %}{% endblock %}</div>
+  </main>
+  {% if not operator_name %}<footer class="site-footer"><p>{{ t('product_name') }}: {{ t('brand_tagline') }}</p><p>{{ t('public_alpha_notice') }}</p></footer>{% endif %}
 </body>
 </html>

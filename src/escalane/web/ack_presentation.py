@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from escalane.alarms.enrichment import EnrichedAlarmContext
 from escalane.persistence.models import Alarm, AlarmStatus
+from escalane.web.alarm_events import aware, duration_text, place_text
 from escalane.web.i18n import translation_context
 from escalane.web.templating import render_template
 
@@ -42,10 +44,13 @@ def render_ack_page(
         details |= {
             "person": enriched.get("person_name") or alarm.person_id or "-",
             "room": enriched.get("room_label") or alarm.room_id or "-",
-            "created_at": alarm.created_at.isoformat(timespec="minutes"),
-            "created_at_iso": alarm.created_at.isoformat(),
+            "place": place_text(enriched.get("floor"), enriched.get("site_name"), locale),
+            "created_at": duration_text(alarm.created_at, datetime.now(UTC)),
+            "created_at_iso": aware(alarm.created_at).isoformat(),
             "acked_by": alarm.acked_by,
-            "acked_at": alarm.acked_at.isoformat(timespec="minutes") if alarm.acked_at else None,
+            "acked_at": aware(alarm.acked_at).isoformat(timespec="minutes")
+            if alarm.acked_at
+            else None,
         }
     values = values or {}
     saved = view == "open" or (yours and alarm.meta.get("ack_note") == values.get("note"))

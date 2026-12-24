@@ -1,8 +1,9 @@
-"""Turn alarm timeline facts into sentences in the console language."""
+"""Turn alarm facts into words in the console language."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from escalane.web.i18n import CATALOGUE, translate
@@ -27,6 +28,23 @@ def describe_event(event: Mapping[str, Any], locale: str) -> str:
     ]
     result = _known(f"result_{event['result']}", event["result"], locale)
     return f"{', '.join(part for part in parts if part)}: {result}"
+
+
+def duration_text(start: datetime, end: datetime) -> str:
+    """Return a duration the way ui.js keeps counting it, such as ``4 min`` or ``1 h 5 min``."""
+    minutes = max(0, int((aware(end) - aware(start)).total_seconds() // 60))
+    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
+
+
+def aware(value: datetime) -> datetime:
+    """SQLite returns naive UTC timestamps; PostgreSQL returns aware ones."""
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def place_text(floor: str | None, site: str | None, locale: str) -> str:
+    """Say where a room is, as far as the records know."""
+    parts = (translate("floor_label", locale, floor=floor) if floor else None, site)
+    return ", ".join(part for part in parts if part)
 
 
 def _describe_note(event: Mapping[str, Any], locale: str) -> str:
