@@ -1,4 +1,7 @@
-"""Bounded, stable keyset reads for the operator alarm timeline."""
+"""Bounded, stable keyset reads for the operator alarm timeline.
+
+Events are plain facts. The web package turns them into sentences in both languages.
+"""
 
 from __future__ import annotations
 
@@ -10,13 +13,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import String, and_, cast, literal, null, or_, select
+from sqlalchemy import and_, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from escalane.persistence.models import AlarmNote, AlarmNotification
+from escalane.persistence.models import AlarmNote, AlarmNotification, EscalationTarget
 
 HISTORY_LIMIT = 50
-_TRANSITION_LABELS = {"ack": "acknowledged", "resolve": "resolved", "cancel": "cancelled"}
 
 
 class InvalidHistoryCursor(ValueError):
@@ -65,15 +67,18 @@ def _utc(value: datetime) -> datetime:
 
 async def _source_events(
     session: AsyncSession, alarm_id: uuid.UUID, kind: str, before: HistoryKey | None
-) -> list[tuple[HistoryKey, dict[str, str]]]:
+) -> list[tuple[HistoryKey, dict[str, Any]]]:
     model: Any = AlarmNote if kind == "note" else AlarmNotification
-    fields = (
-        (model.created_by, model.note, model.note_type)
-        if kind == "note"
-        # A typed NULL, not a bind parameter: asyncpg cannot infer an untyped $n.
-        else (model.channel, model.result, cast(null(), String))
-    )
-    query = select(model.id, model.created_at, *fields).where(model.alarm_id == alarm_id)
+    query = select(model.id, model.created_at)
+    if kind == "note":
+        query = query.add_columns(
+            model.created_by.label("actor"), model.note.label("text"), model.note_type
+        )
+    else:
+        query = query.add_columns(
+            model.channel, model.result, model.logical_delivery_key, EscalationTarget.label
+        ).outerjoin(EscalationTarget, EscalationTarget.id == model.target_id)
+    query = query.where(model.alarm_id == alarm_id)
     if before is not None:
         tie = model.id < before.id if kind == before.kind else literal(kind < before.kind)
         query = query.where(
@@ -86,31 +91,36 @@ async def _source_events(
     ).all()
     return [
         (
-            HistoryKey(_utc(at), kind, identifier),
+            HistoryKey(_utc(row.created_at), kind, row.id),
             {
-                "at": at.isoformat(timespec="minutes"),
-                "at_iso": at.isoformat(),
-                "description": _describe(kind, actor, description, note_type),
-                "key": f"{kind}:{identifier}",
+                "kind": kind,
+                "key": f"{kind}:{row.id}",
+                "at": row.created_at.isoformat(timespec="minutes"),
+                "at_iso": _utc(row.created_at).isoformat(),
+                **(_note_fields(row) if kind == "note" else _delivery_fields(row)),
             },
         )
-        for identifier, at, actor, description, note_type in rows
+        for row in rows
     ]
 
 
-def _describe(kind: str, actor: str | None, description: str | None, note_type: str | None) -> str:
-    """Render one timeline row as ``actor (transition): text``."""
-    if kind != "note":
-        return f"{actor}: {description or 'pending'}"
-    if note_type in _TRANSITION_LABELS:
-        label = f"{actor or 'System'} ({_TRANSITION_LABELS[note_type]})"
-        return f"{label}: {description}" if description else label
-    return f"{actor or 'System'}: {description}"
+def _note_fields(row: Any) -> dict[str, Any]:
+    return {"actor": row.actor, "action": row.note_type, "text": row.text}
+
+
+def _delivery_fields(row: Any) -> dict[str, Any]:
+    scope, _, number = (row.logical_delivery_key or "").partition(":")
+    return {
+        "channel": row.channel,
+        "result": row.result or "pending",
+        "target": row.label,
+        "step": int(number) if scope == "step" and number.isdigit() else None,
+    }
 
 
 async def history_page(
     session: AsyncSession, alarm_id: uuid.UUID, before: HistoryKey | None
-) -> tuple[list[dict[str, str]], str | None, bool]:
+) -> tuple[list[dict[str, Any]], str | None, bool]:
     """Return at most 50 events and reserve creation for the earliest page.
 
     Creation is an implicit earliest sentinel, even for imported records whose

@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import base64
 import uuid
+from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Select, String, and_, cast, func, or_, select
+from sqlalchemy import Select, String, and_, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
-from escalane.alarms.dashboard import visible_counts
-from escalane.alarms.severity import PRIORITY_CRITICAL, PRIORITY_HIGH, PRIORITY_MEDIUM
+from escalane.alarms.severity import (
+    PRIORITY_ALL,
+    PRIORITY_CRITICAL,
+    PRIORITY_HIGH,
+    PRIORITY_MEDIUM,
+)
 from escalane.persistence.models import Alarm, AlarmStatus, Person, Room
 
 # Severities the operator console offers as worklist and export filters.
@@ -34,11 +41,79 @@ class SortField(StrEnum):
     SEVERITY = "severity"
 
 
-_SORT_COLUMNS = {
-    SortField.CREATED_AT: Alarm.created_at,
-    SortField.STATUS: Alarm.status,
-    SortField.SEVERITY: Alarm.severity,
+# Descending order puts the most urgent first, like the newest for the creation time.
+_STATUS_URGENCY = {
+    AlarmStatus.TRIGGERED: 3,
+    AlarmStatus.ACKNOWLEDGED: 2,
+    AlarmStatus.RESOLVED: 1,
+    AlarmStatus.CANCELLED: 0,
 }
+_SEVERITY_URGENCY = {severity: -rank for rank, severity in enumerate(PRIORITY_ALL)}
+_UNKNOWN_SEVERITY = -len(PRIORITY_ALL)
+
+
+class InvalidAlarmCursor(ValueError):
+    """Raised for a cursor that this query did not issue."""
+
+
+@dataclass(frozen=True, slots=True)
+class _PageBoundary:
+    """Where a page ended: every value its order depends on, not only the alarm's ID.
+
+    The boundary stays put when the alarm changes, is closed or is deleted before the
+    next page is requested. Pages would otherwise repeat or skip alarms.
+    """
+
+    sort_by: SortField
+    rank: int
+    created_at: datetime
+    alarm_id: uuid.UUID
+
+    @classmethod
+    def after(cls, alarm: Alarm, sort_by: SortField) -> _PageBoundary:
+        rank = 0
+        if sort_by == SortField.STATUS:
+            rank = _STATUS_URGENCY[alarm.status]
+        elif sort_by == SortField.SEVERITY:
+            rank = _SEVERITY_URGENCY.get(alarm.severity, _UNKNOWN_SEVERITY)
+        return cls(sort_by, rank, _as_utc(alarm.created_at), alarm.id)
+
+    def encode(self) -> str:
+        raw = f"{self.sort_by.value}|{self.rank}|{self.created_at.isoformat()}|{self.alarm_id}"
+        return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+    @classmethod
+    def decode(cls, cursor: str, sort_by: SortField) -> _PageBoundary:
+        try:
+            raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+            field, rank, created_at, alarm_id = raw.split("|")
+            boundary = cls(
+                SortField(field),
+                int(rank),
+                _as_utc(datetime.fromisoformat(created_at)),
+                uuid.UUID(alarm_id),
+            )
+        except ValueError as exc:
+            raise InvalidAlarmCursor("Malformed cursor") from exc
+        if boundary.sort_by != sort_by:
+            raise InvalidAlarmCursor("Cursor belongs to another sort order")
+        return boundary
+
+
+def _as_utc(value: datetime) -> datetime:
+    """SQLite returns naive UTC timestamps; PostgreSQL returns aware ones."""
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _sort_columns(sort_by: SortField) -> list[Any]:
+    """Return the ordering columns, all sorted in the same direction."""
+    if sort_by == SortField.STATUS:
+        rank: list[Any] = [case(_STATUS_URGENCY, value=Alarm.status)]
+    elif sort_by == SortField.SEVERITY:
+        rank = [case(_SEVERITY_URGENCY, value=Alarm.severity, else_=_UNKNOWN_SEVERITY)]
+    else:
+        rank = []
+    return [*rank, Alarm.created_at, Alarm.id]
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +136,7 @@ class AlarmPage:
     """One keyset page of alarms and the cursor for the next page, if any."""
 
     alarms: list[Alarm]
-    next_cursor: uuid.UUID | None
+    next_cursor: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +153,7 @@ class WorklistPage:
     """One keyset page of worklist rows and the cursor for the next page, if any."""
 
     rows: list[WorklistRow]
-    next_cursor: uuid.UUID | None
+    next_cursor: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,73 +193,59 @@ def _apply_alarm_filters(stmt: Select[Any], filters: AlarmFilters) -> Select[Any
     return stmt
 
 
-async def _apply_keyset_cursor(
-    session: AsyncSession,
-    stmt: Select[Any],
-    *,
-    cursor: uuid.UUID | None,
-    sort_by: SortField,
-    sort_order: SortOrder,
-) -> Select[Any]:
-    """Apply a keyset cursor only when its row still matches the active filters.
-
-    ``stmt`` must select ``Alarm`` as its first column.
-    """
-    if cursor is None:
-        return stmt
-    cursor_row = (await session.execute(stmt.where(Alarm.id == cursor))).first()
-    if cursor_row is None:
-        return stmt
-    cursor_alarm = cursor_row[0]
-    sort_column = _SORT_COLUMNS[sort_by]
-    cursor_sort_value = getattr(cursor_alarm, sort_by.value)
-    if sort_order == SortOrder.DESC:
-        return stmt.where(
-            or_(
-                sort_column < cursor_sort_value,
-                and_(sort_column == cursor_sort_value, Alarm.id < cursor_alarm.id),
-            )
-        )
-    return stmt.where(
-        or_(
-            sort_column > cursor_sort_value,
-            and_(sort_column == cursor_sort_value, Alarm.id > cursor_alarm.id),
-        )
-    )
+async def _page_boundary(session: AsyncSession, cursor: str, sort_by: SortField) -> _PageBoundary:
+    """Read a cursor, including the bare alarm IDs that earlier versions issued."""
+    try:
+        alarm = await session.get(Alarm, uuid.UUID(cursor))
+    except ValueError:
+        return _PageBoundary.decode(cursor, sort_by)
+    if alarm is None:
+        raise InvalidAlarmCursor("Unknown cursor")
+    return _PageBoundary.after(alarm, sort_by)
 
 
-def _apply_alarm_sort(stmt: Select[Any], sort_by: SortField, sort_order: SortOrder) -> Select[Any]:
-    sort_column = _SORT_COLUMNS[sort_by]
-    if sort_order == SortOrder.DESC:
-        return stmt.order_by(sort_column.desc(), Alarm.id.desc())
-    return stmt.order_by(sort_column.asc(), Alarm.id.asc())
+def _beyond(boundary: _PageBoundary, sort_order: SortOrder) -> ColumnElement[bool]:
+    """Match rows after the boundary: the first column that differs decides."""
+    columns = _sort_columns(boundary.sort_by)
+    values = [boundary.rank, boundary.created_at, boundary.alarm_id][-len(columns) :]
+    alternatives: list[ColumnElement[bool]] = []
+    for index, (column, value) in enumerate(zip(columns, values, strict=True)):
+        equal = [col == val for col, val in zip(columns[:index], values[:index], strict=True)]
+        further = column < value if sort_order == SortOrder.DESC else column > value
+        alternatives.append(and_(*equal, further))
+    return or_(*alternatives)
 
 
 async def _keyset_rows(
     session: AsyncSession,
     stmt: Select[Any],
     *,
-    cursor: uuid.UUID | None,
+    cursor: str | None,
     sort_by: SortField,
     sort_order: SortOrder,
     limit: int,
-) -> tuple[list[Any], uuid.UUID | None]:
-    """Read ``limit`` rows after the cursor and the next cursor when more rows exist."""
-    stmt = await _apply_keyset_cursor(
-        session, stmt, cursor=cursor, sort_by=sort_by, sort_order=sort_order
+) -> tuple[list[Any], str | None]:
+    """Read ``limit`` rows after the cursor and the next cursor when more rows exist.
+
+    ``stmt`` must select ``Alarm`` as its first column.
+    """
+    if cursor is not None:
+        stmt = stmt.where(_beyond(await _page_boundary(session, cursor, sort_by), sort_order))
+    columns = _sort_columns(sort_by)
+    stmt = stmt.order_by(
+        *(column.desc() if sort_order == SortOrder.DESC else column.asc() for column in columns)
     )
-    stmt = _apply_alarm_sort(stmt, sort_by, sort_order).limit(limit + 1)
-    rows = list((await session.execute(stmt)).all())
+    rows = list((await session.execute(stmt.limit(limit + 1))).all())
     page = rows[:limit]
-    next_cursor = page[-1][0].id if len(rows) > limit and page else None
-    return page, next_cursor
+    more = len(rows) > limit and bool(page)
+    return page, _PageBoundary.after(page[-1][0], sort_by).encode() if more else None
 
 
 async def list_alarm_page(
     session: AsyncSession,
     filters: AlarmFilters,
     *,
-    cursor: uuid.UUID | None,
+    cursor: str | None,
     sort_by: SortField,
     sort_order: SortOrder,
     limit: int,
@@ -197,13 +258,46 @@ async def list_alarm_page(
     return AlarmPage(alarms=[row[0] for row in rows], next_cursor=next_cursor)
 
 
+@dataclass(frozen=True, slots=True)
+class AlarmExport:
+    """The newest matching alarms, and whether older ones were left out."""
+
+    alarms: list[Alarm]
+    truncated: bool
+
+
 async def list_alarms_for_export(
-    session: AsyncSession, filters: AlarmFilters, *, limit: int
-) -> list[Alarm]:
+    session: AsyncSession, filters: AlarmFilters, *, limit: int, search: str | None = None
+) -> AlarmExport:
     """Return at most ``limit`` filtered active alarms, newest first."""
     stmt = _apply_alarm_filters(_active_alarms(), filters)
-    stmt = stmt.order_by(Alarm.created_at.desc()).limit(limit)
-    return list((await session.scalars(stmt)).all())
+    if search and search.strip():
+        stmt = (
+            stmt.outerjoin(Person, Person.id == Alarm.person_id)
+            .outerjoin(Room, Room.id == Alarm.room_id)
+            .where(_matches_search(search))
+        )
+    stmt = stmt.order_by(Alarm.created_at.desc(), Alarm.id.desc()).limit(limit + 1)
+    alarms = list((await session.scalars(stmt)).all())
+    return AlarmExport(alarms[:limit], truncated=len(alarms) > limit)
+
+
+def _matches_search(search: str) -> ColumnElement[bool]:
+    """Match the text an operator sees; typed % and _ are literal, not wildcards."""
+    literal = search.strip().replace("\x00", "")
+    literal = literal.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return or_(
+        *(
+            column.ilike(f"%{literal}%", escape="\\")
+            for column in (
+                cast(Alarm.id, String),
+                Alarm.source,
+                Alarm.event,
+                Person.display_name,
+                Room.label,
+            )
+        )
+    )
 
 
 def _worklist_statement(
@@ -220,24 +314,8 @@ def _worklist_statement(
         stmt = stmt.where(Alarm.status == AlarmStatus(status_filter))
     if severity_filter in CONSOLE_SEVERITY_FILTERS:
         stmt = stmt.where(Alarm.severity == severity_filter)
-    if search:
-        # Typed % and _ are literal text, not wildcards.
-        literal = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        pattern = f"%{literal}%"
-        stmt = stmt.where(
-            or_(
-                *(
-                    column.ilike(pattern, escape="\\")
-                    for column in (
-                        cast(Alarm.id, String),
-                        Alarm.source,
-                        Alarm.event,
-                        Person.display_name,
-                        Room.label,
-                    )
-                )
-            )
-        )
+    if search and search.strip():
+        stmt = stmt.where(_matches_search(search))
     return stmt
 
 
@@ -249,7 +327,7 @@ async def list_worklist_page(
     search: str | None,
     sort_by: SortField,
     sort_order: SortOrder,
-    cursor: uuid.UUID | None,
+    cursor: str | None,
     limit: int,
 ) -> WorklistPage:
     """Return one console worklist page with person and room labels."""
@@ -264,23 +342,21 @@ async def list_worklist_page(
 
 
 async def alarm_statistics(session: AsyncSession) -> AlarmStatistics:
-    """Count active alarms in total, per status present, and per severity."""
-    status_counts = await visible_counts(session)
-
-    severity_counts = (
+    """Count active alarms per status and severity in one statement, so all sums agree."""
+    rows = (
         await session.execute(
-            select(Alarm.severity, func.count(Alarm.id))
+            select(Alarm.status, Alarm.severity, func.count(Alarm.id))
             .where(Alarm.deleted_at.is_(None))
-            .group_by(Alarm.severity)
+            .group_by(Alarm.status, Alarm.severity)
         )
     ).all()
-
-    total = await session.scalar(select(func.count(Alarm.id)).where(Alarm.deleted_at.is_(None)))
-
+    by_status: Counter[str] = Counter()
+    by_severity: Counter[str] = Counter()
+    for status, severity, count in rows:
+        by_status[status.value] += count
+        by_severity[severity] += count
     return AlarmStatistics(
-        total=total or 0,
-        by_status={status: count for status, count in status_counts.items() if count > 0},
-        by_severity={s: c for s, c in severity_counts},
+        total=by_status.total(), by_status=dict(by_status), by_severity=dict(by_severity)
     )
 
 

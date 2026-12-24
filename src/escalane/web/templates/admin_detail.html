@@ -32,6 +32,12 @@
           <dt>{{ t('created') }}</dt>
           <dd><time datetime="{{ alarm.created_at }}">{{ alarm.created_at }}</time></dd>
         </div>
+        {% if alarm.acked_at %}
+        <div>
+          <dt>{{ t('owner') }}</dt>
+          <dd>{{ alarm.owner or t('responder_without_name') }}, <time datetime="{{ alarm.acked_at }}">{{ alarm.acked_at }}</time></dd>
+        </div>
+        {% endif %}
         <div>
           <dt>{{ t('person') }}</dt>
           <dd>{{ alarm.person }}</dd>
@@ -69,8 +75,8 @@
       <p class="action-hint">{{ t('acknowledge_operator_help') }}</p>
       {% endif %}
       {% if alarm.can_close %}
-      <button class="button" type="button" data-dialog-open="resolve-dialog">{{ t('resolve_alarm') }}</button>
-      <button class="button button-danger" type="button" data-dialog-open="cancel-dialog">{{ t('cancel_alarm') }}</button>
+      <button class="button" type="button" data-dialog-open="resolve-dialog" hidden>{{ t('resolve_alarm') }}</button>
+      <button class="button button-danger" type="button" data-dialog-open="cancel-dialog" hidden>{{ t('cancel_alarm') }}</button>
       {% endif %}
     </div>
     {% else %}
@@ -86,10 +92,13 @@
         <button class="button" type="submit">{{ t('add_note') }}</button>
       </form>
     </section>
+    <p class="delete-link"><button class="button button-quiet button-small" type="button" data-dialog-open="delete-dialog" hidden>{{ t('delete_alarm') }}</button></p>
   </aside>
 </div>
 
-<dialog id="resolve-dialog" aria-labelledby="resolve-title">
+{# Plain forms without JavaScript; ui.js turns each into a dialog. #}
+{% if alarm.can_close %}
+<section id="resolve-dialog" class="action-form" data-dialog aria-labelledby="resolve-title">
   <form method="post" action="{{ resolve_action }}">
     <h2 id="resolve-title">{{ t('resolve_alarm') }}</h2>
     <p>{{ t('resolve_help') }}</p>
@@ -98,12 +107,12 @@
     <textarea id="resolve-note" name="note" maxlength="2000"></textarea>
     <div class="dialog-actions">
       <button class="button button-primary" type="submit">{{ t('resolve_alarm') }}</button>
-      <button class="button button-quiet" type="button" data-dialog-close>{{ t('keep_alarm_open') }}</button>
+      <button class="button button-quiet" type="button" data-dialog-close hidden>{{ t('keep_alarm_open') }}</button>
     </div>
   </form>
-</dialog>
+</section>
 
-<dialog id="cancel-dialog" aria-labelledby="cancel-title">
+<section id="cancel-dialog" class="action-form" data-dialog aria-labelledby="cancel-title">
   <form method="post" action="{{ cancel_action }}">
     <h2 id="cancel-title">{{ t('cancel_alarm') }}</h2>
     <p>{{ t('cancel_help') }}</p>
@@ -112,8 +121,22 @@
     <textarea id="cancel-reason" name="reason" maxlength="2000" required></textarea>
     <div class="dialog-actions">
       <button class="button button-danger-solid" type="submit">{{ t('cancel_alarm') }}</button>
-      <button class="button button-quiet" type="button" data-dialog-close>{{ t('keep_alarm_open') }}</button>
+      <button class="button button-quiet" type="button" data-dialog-close hidden>{{ t('keep_alarm_open') }}</button>
     </div>
   </form>
-</dialog>
+</section>
+{% endif %}
+<section id="delete-dialog" class="action-form" data-dialog aria-labelledby="delete-title">
+  <form method="post" action="{{ delete_action }}">
+    <h2 id="delete-title">{{ t('delete_alarm') }}</h2>
+    <p>{{ t('delete_help') }}</p>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="delete-reason">{{ t('reason') }} <span class="field-required">{{ t('required') }}</span></label>
+    <textarea id="delete-reason" name="reason" maxlength="2000" required></textarea>
+    <div class="dialog-actions">
+      <button class="button button-danger-solid" type="submit">{{ t('delete_alarm') }}</button>
+      <button class="button button-quiet" type="button" data-dialog-close hidden>{{ t('keep_alarm') }}</button>
+    </div>
+  </form>
+</section>
 {% endblock %}

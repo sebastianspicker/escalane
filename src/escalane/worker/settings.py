@@ -48,6 +48,11 @@ async def startup(ctx: WorkerContext) -> None:
     settings.validate_runtime_configuration()
     configure_logging(settings.log_level)
     ctx["settings"] = settings
+    channels = settings.notification_channels()
+    if channels or settings.simulation_enabled:
+        logger.info("notification_channels", extra={"channels": channels})
+    else:
+        logger.warning("no_notification_channel_configured")
 
     try:
         await limit_redis_waits(ctx.get("redis"))

@@ -111,8 +111,13 @@
   font-weight: 700;
 }
 
-.js-ready .language-form button {
-  display: none;
+/* Responder and error pages are used on phones, often in a hurry. */
+body:not(.has-session) .language-form select,
+body:not(.has-session) .language-form button,
+body:not(.has-session) .theme-toggle,
+body:not(.has-session) main .button {
+  min-width: var(--touch-target);
+  min-height: var(--touch-target);
 }
 
 .logout-form {
@@ -363,6 +368,11 @@ body:not(.has-session) .utility-bar {
 @media (width <= 60rem) {
   :root {
     --gutter: var(--space-5);
+  }
+
+  /* Below the header, which is sticky at this width. */
+  .has-session .polling-notice {
+    top: calc(3.5rem + var(--space-2));
   }
 
   .has-session .site-header {

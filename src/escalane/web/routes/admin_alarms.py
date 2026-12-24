@@ -25,9 +25,11 @@ from escalane.alarms.queries import (
     alarm_display_labels,
     list_alarms_for_export,
 )
+from escalane.config.errors import ConflictError
 from escalane.config.settings import Settings
 from escalane.persistence.models import Alarm, AlarmStatus, Person, Room
 from escalane.web.admin_session import AdminSession, pop_flash, set_flash
+from escalane.web.alarm_events import describe_event
 from escalane.web.console import (
     action_session,
     local_redirect,
@@ -37,6 +39,7 @@ from escalane.web.console import (
 )
 from escalane.web.deps import get_app_settings, get_redis, get_session
 from escalane.web.exports import alarm_export_response
+from escalane.web.i18n import translate
 from escalane.web.schemas import ExportFormat
 
 router = APIRouter()
@@ -61,6 +64,8 @@ async def _detail_context(
         view["person"] = labels[0] if labels[0] is not None else view["person"]
         view["room"] = labels[1] if labels[1] is not None else view["room"]
     events, next_cursor, include_creation = await history_page(session, alarm.id, cursor)
+    for event in events:
+        event["description"] = describe_event(event, locale)
     if include_creation:
         events.insert(0, {**_created_event(alarm, locale), "key": "created"})
     params = urlencode({"lang": locale, "before": next_cursor}) if next_cursor else ""
@@ -79,7 +84,7 @@ def _created_event(alarm: Alarm, locale: str) -> dict[str, str]:
     return {
         "at": alarm.created_at.isoformat(timespec="minutes"),
         "at_iso": alarm.created_at.isoformat(),
-        "description": "Alarm created" if locale == "en" else "Alarm erstellt",
+        "description": translate("event_created", locale),
     }
 
 
@@ -94,6 +99,8 @@ def _alarm_detail_view(alarm: Alarm, person: Person | None, room: Room | None) -
         "room": room.label if room else alarm.room_id or "-",
         "source": alarm.source,
         "severity": alarm.severity,
+        "owner": alarm.acked_by,
+        "acked_at": alarm.acked_at.isoformat(timespec="minutes") if alarm.acked_at else None,
         "can_ack": alarm.status == AlarmStatus.TRIGGERED,
         "can_close": alarm.status in {AlarmStatus.TRIGGERED, AlarmStatus.ACKNOWLEDGED},
     }
@@ -205,23 +212,61 @@ async def admin_ack_alarm(
     browser_session, alarm = await _alarm_action_context(
         alarm_id, request, settings, admin_session, csrf_token, session
     )
-    outcome = await apply_alarm_state_change(
-        session,
-        get_redis(request),
-        alarm,
-        target_status=AlarmStatus.ACKNOWLEDGED,
-        actor=browser_session.operator_name,
-        note=note,
-        logger=logger,
-    )
-    delivery_ok = not outcome.pending
-    await set_flash(
-        get_redis(request),
-        browser_session,
-        "success" if delivery_ok else "warning",
-        "alarm_acknowledged" if delivery_ok else "alarm_acknowledged_delivery_pending",
+    await _change_state(
+        request, session, browser_session, alarm, target=AlarmStatus.ACKNOWLEDGED, note=note
     )
     return _detail_redirect(alarm_id, request)
+
+
+def _clean(text: str | None) -> str | None:
+    """Normalize typed text; PostgreSQL cannot store NUL, and blank text says nothing."""
+    return (text or "").replace("\x00", "").strip() or None
+
+
+def _required(text: str, detail: str) -> str:
+    cleaned = _clean(text)
+    if cleaned is None:
+        raise HTTPException(status_code=422, detail=detail)
+    return cleaned
+
+
+async def _change_state(
+    request: Request,
+    session: AsyncSession,
+    browser_session: AdminSession,
+    alarm: Alarm,
+    *,
+    target: AlarmStatus,
+    note: str | None,
+) -> None:
+    """Apply a console action and tell the operator what really happened.
+
+    Somebody else may have been faster. The operator then has to know that their action
+    did nothing, and what they typed is kept as a note.
+    """
+    note = _clean(note)
+    redis = get_redis(request)
+    changed = pending = False
+    try:
+        outcome = await apply_alarm_state_change(
+            session,
+            redis,
+            alarm,
+            target_status=target,
+            actor=browser_session.operator_name,
+            note=note,
+            logger=logger,
+        )
+        changed, pending = outcome.changed, outcome.pending
+    except ConflictError:
+        pass
+    if changed:
+        await set_flash(redis, browser_session, "warning" if pending else "success", target.value)
+        return
+    if note:
+        await add_alarm_note(session, alarm, note=note, created_by=browser_session.operator_name)
+    key = f"unchanged_{alarm.status.value}{'_noted' if note else ''}"
+    await set_flash(redis, browser_session, "warning", key)
 
 
 async def _transition_from_form(
@@ -236,22 +281,10 @@ async def _transition_from_form(
 ) -> RedirectResponse:
     """Apply a validated console transition and preserve its actor and reason for auditability."""
     browser_session = await action_session(request, settings, admin_session, csrf_token)
-    if target == AlarmStatus.CANCELLED and not (note or "").strip():
-        raise HTTPException(status_code=422, detail="reason_required")
+    if target == AlarmStatus.CANCELLED:
+        note = _required(note or "", "reason_required")
     alarm = await get_alarm_or_404(session, alarm_id)
-    outcome = await apply_alarm_state_change(
-        session,
-        get_redis(request),
-        alarm,
-        target_status=target,
-        actor=browser_session.operator_name,
-        note=(note or "").strip() or None,
-        logger=logger,
-    )
-    delivery_ok = not outcome.pending
-    await set_flash(
-        get_redis(request), browser_session, "success" if delivery_ok else "warning", target.value
-    )
+    await _change_state(request, session, browser_session, alarm, target=target, note=note)
     return _detail_redirect(alarm_id, request)
 
 
@@ -309,7 +342,10 @@ async def admin_add_note(
         alarm_id, request, settings, admin_session, csrf_token, session
     )
     await add_alarm_note(
-        session, alarm, note=note.strip(), created_by=browser_session.operator_name
+        session,
+        alarm,
+        note=_required(note, "note_required"),
+        created_by=browser_session.operator_name,
     )
     await set_flash(get_redis(request), browser_session, "success", "note_added")
     return _detail_redirect(alarm_id, request)
@@ -333,7 +369,7 @@ async def admin_delete_alarm(
         session,
         alarm,
         deleted_by=browser_session.operator_name,
-        note=reason.strip(),
+        note=_required(reason, "reason_required"),
     )
     await set_flash(get_redis(request), browser_session, "success", "alarm_deleted")
     locale = requested_locale(request, request.query_params.get("lang"))
@@ -361,15 +397,17 @@ async def admin_bulk_action(
         alarm_ids,
         target_status=_bulk_target_status(action),
         actor=browser_session.operator_name,
-        note=reason,
+        note=_clean(reason),
         logger=logger,
     )
     missing = invalid + len(outcome.missing)
+    refused = len(outcome.conflicts)
+    already = outcome.unchanged - refused
     await set_flash(
         get_redis(request),
         browser_session,
-        "success",
-        f"bulk_{outcome.changed}_{outcome.unchanged}_{missing}",
+        "warning" if refused or missing or outcome.pending else "success",
+        f"bulk_{outcome.changed}_{already}_{missing}_{refused}_{outcome.pending}",
     )
     locale = requested_locale(request, request.query_params.get("lang"))
     return RedirectResponse(f"/admin?lang={locale}", status_code=303)
@@ -416,12 +454,16 @@ async def admin_export(
     severity_filter: str | None = Query(
         default=None, alias="severity", pattern=_CONSOLE_SEVERITY_PATTERN
     ),
+    search: str | None = Query(default=None, max_length=120),
     admin_session: str | None = Cookie(default=None),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
 ):
     await session_from_request(request, settings, admin_session, extend=True)
-    alarms = await list_alarms_for_export(
-        session, AlarmFilters(status=status_filter, severity=severity_filter), limit=2000
+    export = await list_alarms_for_export(
+        session,
+        AlarmFilters(status=status_filter, severity=severity_filter),
+        limit=2000,
+        search=search,
     )
-    return alarm_export_response(alarms, ExportFormat(export_format))
+    return alarm_export_response(export, ExportFormat(export_format))

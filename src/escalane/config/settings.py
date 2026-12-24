@@ -18,6 +18,7 @@ _YEALINK_TRIGGER_QUERY_KEY = "".join(("tok", "en"))
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _MIN_ADMIN_API_KEY_LENGTH = 32
 _E164_NUMBER = re.compile(r"\+[1-9][0-9]{6,14}")
+_HOST_NAME = re.compile(r"[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*")
 
 
 def _require_http_url(value: str, variable_name: str) -> None:
@@ -49,42 +50,33 @@ def _require_webhook_host_allowlisted(webhook_url: str, raw_allowed_hosts: str) 
 
 
 def _validate_base_url(value: str) -> str:
-    """Validate the canonical origin used for capability-bearing ACK links."""
+    """Return the canonical origin used for capability-bearing ACK links.
+
+    The origin is rebuilt from its parts and compared with the input, so nothing that
+    a parser would silently drop or accept can end up in a link.
+    """
     value = value.strip()
     _require_http_url(value, "BASE_URL")
     parsed = urlparse(value)
-    if parsed.netloc.endswith(":"):
-        raise ValueError("BASE_URL must not contain an empty port")
-    if _has_invalid_base_url_authority(parsed.netloc):
-        raise ValueError("BASE_URL authority contains an invalid character")
-    if _has_base_url_suffix(parsed):
+    host = (parsed.hostname or "").lower()
+    if not _HOST_NAME.fullmatch(host) and not _is_ip_address(host):
+        raise ValueError("BASE_URL host name contains an invalid character")
+    display_host = f"[{host}]" if ":" in host else host
+    port = "" if parsed.port is None else f":{parsed.port}"
+    origin = f"{parsed.scheme.lower()}://{display_host}{port}"
+    if value.lower().removesuffix("/") != origin:
         raise ValueError("BASE_URL must be an origin without a path, query, or fragment")
     if _is_non_loopback_http_url(parsed):
         raise ValueError("BASE_URL must use HTTPS unless it uses a loopback host")
-    return value.rstrip("/")
+    return origin
 
 
-def _has_invalid_base_url_authority(authority: str) -> bool:
-    return "\\" in authority or any(
-        _is_invalid_authority_character(character) for character in authority
-    )
-
-
-def _is_invalid_authority_character(character: str) -> bool:
-    if character.isspace():
-        return True
-    character_code = ord(character)
-    return character_code < 32 or character_code == 127
-
-
-def _has_base_url_suffix(parsed: ParseResult) -> bool:
-    if parsed.params:
-        return True
-    if parsed.query:
-        return True
-    if parsed.fragment:
-        return True
-    return parsed.path not in {"", "/"}
+def _is_ip_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _is_non_loopback_http_url(parsed: ParseResult) -> bool:
@@ -103,8 +95,10 @@ def _validate_log_level(value: str) -> str:
     return upper
 
 
-def _warn_empty_admin_key(value: str) -> str:
-    """Warn when administrative access will intentionally fail closed."""
+def _validate_admin_key(value: str) -> str:
+    """Refuse keys that an HTTP header cannot carry; warn when access stays closed."""
+    if value and not re.fullmatch(r"[!-~]+", value):
+        raise ValueError("ADMIN_API_KEY must contain only visible ASCII characters without spaces")
     if not value:
         import warnings
 
@@ -114,6 +108,21 @@ def _warn_empty_admin_key(value: str) -> str:
             UserWarning,
             stacklevel=4,
         )
+    return value
+
+
+def _normalise_connector_url(value: str) -> str:
+    """Drop trailing slashes, because request paths are appended to this value."""
+    value = value.strip().rstrip("/")
+    if "?" in value or "#" in value:
+        raise ValueError("Connector URLs must not contain a query or fragment")
+    return value
+
+
+def _validate_send_path(value: str) -> str:
+    """Require a path. Without its slash it would become part of the host name."""
+    if not re.fullmatch(r"/[^/\s][^\s]*", value):
+        raise ValueError("Connector send paths must start with one slash, such as /send")
     return value
 
 
@@ -132,7 +141,7 @@ def _validate_settings_field(value: str, field_name: str | None) -> str:
     if field_name == "log_level":
         return _validate_log_level(value)
     if field_name == "admin_api_key":
-        return _warn_empty_admin_key(value)
+        return _validate_admin_key(value)
     if field_name == "webhook_allowed_hosts":
         return _reject_webhook_host_wildcards(value)
     raise AssertionError(f"Unsupported settings field validator: {field_name}")
@@ -210,13 +219,6 @@ def _validate_production_connectors_and_database(settings: Settings) -> None:
 
 
 def _reject_weak_admin_keys(settings: Settings) -> None:
-    weak_keys = {
-        "change-me-admin-key",
-        "change-me",
-        "admin",
-        "password",
-        "secret",
-    }
     if (
         not settings.simulation_enabled
         and settings.admin_api_key
@@ -226,11 +228,6 @@ def _reject_weak_admin_keys(settings: Settings) -> None:
             f"ADMIN_API_KEY must contain at least {_MIN_ADMIN_API_KEY_LENGTH} characters "
             "outside simulation mode"
         )
-    if not settings.simulation_enabled and settings.admin_api_key.lower() in weak_keys:
-        raise ValueError(
-            f"Refusing to start with a weak ADMIN_API_KEY ('{settings.admin_api_key}'). "
-            "Set a strong key or enable simulation mode for development."
-        )
 
 
 def _validate_simulation_base_url(settings: Settings) -> None:
@@ -239,8 +236,9 @@ def _validate_simulation_base_url(settings: Settings) -> None:
         raise ValueError("BASE_URL must use a loopback host when SIMULATION_ENABLED=true")
 
 
-def _require_ip_networks(raw: str, variable_name: str) -> None:
-    """Reject a bad entry at startup; at request time it would refuse every address."""
+def _require_ip_networks(raw: str, variable_name: str) -> int:
+    """Count the entries and reject a bad one, which would refuse every address later."""
+    count = 0
     for item in (part.strip() for part in raw.split(",")):
         if not item:
             continue
@@ -248,19 +246,27 @@ def _require_ip_networks(raw: str, variable_name: str) -> None:
             ipaddress.ip_network(item, strict=False)
         except ValueError as exc:
             raise ValueError(f"{variable_name} contains an invalid entry: {item!r}") from exc
+        count += 1
+    return count
 
 
 def _validate_runtime_configuration(settings: Settings) -> None:
-    _require_ip_networks(settings.yelk_ip_allowlist, "YELK_IP_ALLOWLIST")
+    allowed_networks = _require_ip_networks(settings.yelk_ip_allowlist, "YELK_IP_ALLOWLIST")
     _require_ip_networks(settings.trusted_proxy_cidrs, "TRUSTED_PROXY_CIDRS")
     if settings.simulation_enabled:
         return
     if _uses_default_database_password(settings.database_url):
         raise ValueError(_default_database_password_message())
-    if not settings.yelk_ip_allowlist.strip():
+    if not allowed_networks:
         raise ValueError(
             "YELK_IP_ALLOWLIST is required when SIMULATION_ENABLED=false. "
             "Set trusted source IPs/CIDRs or enable simulation mode for local development."
+        )
+    hostname = (urlparse(settings.base_url).hostname or "").lower()
+    if hostname in _LOOPBACK_HOSTS and settings.notification_channels():
+        raise ValueError(
+            "BASE_URL must be the public address of this service. Responders cannot open "
+            f"acknowledgement links to {settings.base_url}."
         )
 
 
@@ -270,6 +276,16 @@ class _SettingsRuntimeSupport:
     def validate_runtime_configuration(self: Any) -> None:
         """Fail closed before a real API, worker, or migration process starts."""
         _validate_runtime_configuration(self)
+
+    def notification_channels(self: Any) -> list[str]:
+        """Name the channels that can reach people with the current settings."""
+        channels = {
+            "sms": self.is_sms_enabled(),
+            "signal": self.is_signal_enabled(),
+            "email": bool(self.zammad_api_token),
+            "webhook": bool(self.webhook_allowed_hosts),
+        }
+        return [name for name, enabled in channels.items() if enabled]
 
     def is_sms_enabled(self: Any) -> bool:
         """Return whether SMS has both its feature flag and credential."""
@@ -295,6 +311,8 @@ class Settings(_SettingsRuntimeSupport, BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        # Validation errors go to the container log and must not repeat secrets.
+        hide_input_in_errors=True,
     )
 
     # Core
@@ -304,7 +322,9 @@ class Settings(_SettingsRuntimeSupport, BaseSettings):
     log_level: str = "INFO"
 
     # Yealink inbound
-    yelk_token_query_param: str = _YEALINK_TRIGGER_QUERY_KEY
+    yelk_token_query_param: str = Field(
+        default=_YEALINK_TRIGGER_QUERY_KEY, pattern=r"^[A-Za-z0-9_.-]+$"
+    )
     yelk_ip_allowlist: str = ""
     yealink_device_token: str = ""
 
@@ -376,6 +396,26 @@ class Settings(_SettingsRuntimeSupport, BaseSettings):
     def validate_scalar_settings(cls, v: str, info: ValidationInfo) -> str:
         """Validate independent scalar settings through their focused policies."""
         return _validate_settings_field(v, info.field_name)
+
+    @field_validator("zammad_base_url", "sendxms_base_url", "signal_cli_endpoint")
+    @classmethod
+    def normalise_connector_urls(cls, v: str) -> str:
+        """Join connector paths onto a clean base."""
+        return _normalise_connector_url(v)
+
+    @field_validator("sendxms_send_path", "signal_send_path")
+    @classmethod
+    def validate_send_paths(cls, v: str) -> str:
+        """Keep provider credentials on the configured host."""
+        return _validate_send_path(v)
+
+    @field_validator("yelk_token_query_param")
+    @classmethod
+    def _keep_event_parameter_free(cls, value: str) -> str:
+        """The trigger already reads the event name from ``event``."""
+        if value == "event":
+            raise ValueError("'event' is reserved for the event name; choose another parameter")
+        return value
 
     @model_validator(mode="after")
     def validate_deployment_settings(self) -> Settings:

@@ -113,6 +113,11 @@
   display: block;
 }
 
+.notice-list {
+  padding-left: var(--space-4);
+  list-style: none;
+}
+
 .notice-success::before {
   content: "✓";
   font-weight: 700;
@@ -168,7 +173,6 @@
   font-size: var(--text-md);
 }
 
-.page-actions,
 .action-row,
 .dialog-actions,
 .record-actions {
@@ -206,7 +210,6 @@
 }
 
 /* ——— Panels ——— */
-.panel,
 .form-panel,
 .records-panel,
 .editor-panel,

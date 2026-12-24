@@ -1,19 +1,30 @@
 (() => {
   let dialogOpener = null;
   let drawerOpener = null;
+  let drawerRequest = null;
   let formDirty = false;
 
   function markInterfaceReady() {
     document.body.classList.add("motion-settled", "js-ready");
   }
 
+  // Typed text only. Ticking a row or searching loses nothing when the page reloads.
   function markFormDirty(event) {
-    if (event.target.closest("form")) formDirty = true;
+    if (event.target.matches("textarea, input:not([type=checkbox]):not([type=search])")) formDirty = true;
+  }
+
+  // Private browsing and some policies make every access to localStorage throw.
+  function readSetting(name) {
+    try { return window.localStorage.getItem(name); } catch { return null; }
+  }
+
+  function saveSetting(name, value) {
+    try { window.localStorage.setItem(name, value); } catch { /* The choice lasts for this page. */ }
   }
 
   function handleSubmit(event) {
     const form = event.target;
-    if (!(form instanceof HTMLFormElement)) return;
+    if (event.defaultPrevented || !(form instanceof HTMLFormElement)) return;
     if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) {
       event.preventDefault();
       return;
@@ -24,6 +35,19 @@
       button.setAttribute("aria-busy", "true");
       window.setTimeout(() => { button.disabled = true; }, 0);
     }
+  }
+
+  // Templates render these forms in the page, so they work without this script.
+  function initializeDialogs() {
+    document.querySelectorAll("[data-dialog]").forEach((section) => {
+      const dialog = document.createElement("dialog");
+      dialog.id = section.id;
+      dialog.setAttribute("aria-labelledby", section.getAttribute("aria-labelledby") || "");
+      dialog.append(...section.childNodes);
+      dialog.addEventListener("close", restoreDialogFocus);
+      section.replaceWith(dialog);
+    });
+    document.querySelectorAll("[data-dialog-open], [data-dialog-close]").forEach((button) => { button.hidden = false; });
   }
 
   function handleDialogClick(event) {
@@ -46,24 +70,69 @@
   }
 
   function localizeTime(element) {
-    if (element.hasAttribute("data-relative")) return;
     const value = new Date(element.dateTime);
-    if (!Number.isNaN(value.valueOf())) element.textContent = value.toLocaleString();
+    if (Number.isNaN(value.valueOf())) return;
+    if (!element.hasAttribute("data-relative")) { element.textContent = value.toLocaleString(); return; }
+    // Same format as the server, but it keeps counting while the page stays open.
+    const minutes = Math.max(0, Math.floor((Date.now() - value.valueOf()) / 60000));
+    element.textContent = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+    element.title = value.toLocaleString();
   }
 
-  function pollNotice(notice) {
-    if (document.hidden || formDirty || document.querySelector("dialog[open]")) return;
+  function initializeRelativeTimes() {
+    window.setInterval(() => document.querySelectorAll("time[data-relative]").forEach(localizeTime), 15000);
+  }
+
+  // Says how old the data is, and never claims to be live when the server is out of reach.
+  function connectionMonitor() {
+    const pill = document.querySelector("[data-connection]");
+    const text = pill?.querySelector("[data-connection-text]");
+    let confirmedAt = Date.now();
+    let failures = 0;
+    let ended = false;
+    const show = (message, offline) => {
+      if (!text) return;
+      if (text.textContent !== message) text.textContent = message;
+      pill.classList.toggle("is-offline", offline);
+    };
+    const render = () => {
+      if (!pill) return;
+      if (ended) show(pill.dataset.expired, true);
+      else if (failures >= 2) show(pill.dataset.offline.replace("{time}", new Date(confirmedAt).toLocaleTimeString()), true);
+      else {
+        // Announcing every tick would drown a screen reader, so only changes of state are read out.
+        text?.setAttribute("aria-hidden", "true");
+        show(pill.dataset.live.replace("{seconds}", String(Math.floor((Date.now() - confirmedAt) / 1000))), false);
+        return;
+      }
+      text?.removeAttribute("aria-hidden");
+    };
+    return {
+      render,
+      succeeded: () => { confirmedAt = Date.now(); failures = 0; ended = false; render(); },
+      failed: () => { failures += 1; render(); },
+      sessionEnded: () => { ended = true; render(); },
+    };
+  }
+
+  function poll(notice, connection) {
     const request = new XMLHttpRequest();
     request.open("GET", notice.dataset.pollUrl);
+    request.timeout = 10000;
     request.setRequestHeader("X-Requested-With", "EscalaneUI");
+    request.onerror = request.ontimeout = connection.failed;
     request.onload = () => {
-      // An expired session must not leave a stale "Live" console; the reload shows sign-in.
-      if (request.status === 401) { window.location.reload(); return; }
-      if (request.status < 200 || request.status >= 300) return;
-      try {
-        const payload = JSON.parse(request.responseText);
-        if (payload.revision && payload.revision !== notice.dataset.revision) notice.hidden = false;
-      } catch { /* A malformed polling response must not disrupt active work. */ }
+      if (request.status === 401) {
+        // The reload shows the sign-in, but it must not throw away what somebody is typing.
+        if (formDirty || document.querySelector("dialog[open]")) connection.sessionEnded();
+        else window.location.reload();
+        return;
+      }
+      let payload = null;
+      try { payload = request.status === 200 ? JSON.parse(request.responseText) : null; } catch { /* An HTML page, for example from a proxy. */ }
+      if (!payload?.revision) { connection.failed(); return; }
+      connection.succeeded();
+      if (payload.revision !== notice.dataset.revision) notice.hidden = false;
     };
     request.send();
   }
@@ -86,15 +155,10 @@
     });
   }
 
-  function initializeLanguageSelection() {
-    const selector = document.querySelector(".language-form select");
-    if (selector instanceof HTMLSelectElement) selector.addEventListener("change", () => selector.form?.requestSubmit());
-  }
-
   function initializeTheme() {
     const toggles = document.querySelectorAll("[data-theme-toggle]");
     if (!toggles.length) return;
-    const stored = window.localStorage.getItem("escalane-theme");
+    const stored = readSetting("escalane-theme");
     if (stored === "light" || stored === "dark") document.documentElement.dataset.theme = stored;
     const render = () => {
       const theme = document.documentElement.dataset.theme || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
@@ -104,7 +168,6 @@
         const label = nextIsDark ? toggle.dataset.themeDarkLabel : toggle.dataset.themeLightLabel;
         toggle.setAttribute("aria-label", label || "Theme");
         toggle.title = label || "Theme";
-        toggle.setAttribute("aria-pressed", String(theme === "dark"));
       });
     };
     render();
@@ -113,7 +176,7 @@
         const isDark = document.documentElement.dataset.theme === "dark" || (!document.documentElement.dataset.theme && window.matchMedia("(prefers-color-scheme: dark)").matches);
         const next = isDark ? "light" : "dark";
         document.documentElement.dataset.theme = next;
-        window.localStorage.setItem("escalane-theme", next);
+        saveSetting("escalane-theme", next);
         render();
       });
     });
@@ -129,16 +192,6 @@
         search.select();
       }
     });
-  }
-
-  function initializeFreshness() {
-    const freshness = document.querySelector("[data-freshness]");
-    if (!(freshness instanceof HTMLTimeElement)) return;
-    const startedAt = Date.now();
-    window.setInterval(() => {
-      const seconds = Math.floor((Date.now() - startedAt) / 1000);
-      if (seconds >= 5) freshness.textContent = (freshness.dataset.freshnessTemplate || "{seconds}").replace("{seconds}", String(seconds));
-    }, 5000);
   }
 
   function initializeSelectionBar() {
@@ -160,12 +213,6 @@
     update();
   }
 
-  function initializeFilterEnhancement() {
-    const form = document.querySelector("[data-worklist-filters]");
-    if (!(form instanceof HTMLFormElement)) return;
-    form.querySelectorAll("[data-auto-submit]").forEach((control) => control.addEventListener("change", () => form.requestSubmit()));
-  }
-
   function focusDrawerContent(drawer) {
     drawer.querySelector("h2[tabindex]")?.focus();
   }
@@ -175,22 +222,27 @@
     const drawer = document.querySelector("#alarm-drawer");
     const content = drawer?.querySelector("[data-drawer-content]");
     if (!url || !(drawer instanceof HTMLDialogElement) || !(content instanceof HTMLElement)) return;
+    // A slow answer for an alarm opened earlier must not replace this one.
+    drawerRequest?.abort();
+    const request = new AbortController();
+    drawerRequest = request;
     drawerOpener = trigger;
     content.replaceChildren();
     drawer.showModal();
     drawer.setAttribute("aria-busy", "true");
-    fetch(url, { credentials: "same-origin", headers: { "X-Requested-With": "EscalaneUI" } })
+    fetch(url, { credentials: "same-origin", headers: { "X-Requested-With": "EscalaneUI" }, signal: request.signal })
       .then((response) => {
         if (!response.ok) throw new Error("drawer response failed");
         return response.text();
       })
       .then((fragment) => {
+        if (request.signal.aborted) return;
         content.innerHTML = fragment;
         drawer.removeAttribute("aria-busy");
         content.querySelectorAll("time[datetime]").forEach(localizeTime);
         focusDrawerContent(drawer);
       })
-      .catch(() => window.location.assign(url.replace("/drawer", "")));
+      .catch(() => { if (!request.signal.aborted) window.location.assign(url.replace("/drawer", "")); });
   }
 
   function loadOlderActivity(link) {
@@ -257,6 +309,9 @@
       }
     });
     drawer.addEventListener("close", () => {
+      drawerRequest?.abort();
+      drawerRequest = null;
+      formDirty = false;
       drawer.querySelector("[data-drawer-content]")?.replaceChildren();
       if (drawerOpener instanceof HTMLElement) drawerOpener.focus();
       drawerOpener = null;
@@ -267,22 +322,27 @@
     const notice = document.querySelector("[data-poll-url]");
     if (!notice?.dataset.pollUrl) return;
     const interval = Number(notice.dataset.pollInterval) || 0;
-    if (interval >= 5) window.setInterval(pollNotice, interval * 1000, notice);
+    if (interval >= 5) {
+      const connection = connectionMonitor();
+      connection.render();
+      window.setInterval(poll, interval * 1000, notice, connection);
+      window.setInterval(connection.render, 5000);
+      // Browsers slow down timers in hidden tabs, so check at once when somebody looks again.
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(notice, connection); });
+    }
     notice.querySelector("[data-poll-refresh]")?.addEventListener("click", () => window.location.reload());
   }
 
   markInterfaceReady();
   initializeNavigation();
-  initializeLanguageSelection();
   initializeTheme();
   initializeSearchShortcut();
-  initializeFreshness();
+  initializeDialogs();
+  initializeRelativeTimes();
   initializeSelectionBar();
-  initializeFilterEnhancement();
   document.addEventListener("input", markFormDirty);
   document.addEventListener("submit", handleSubmit);
   document.addEventListener("click", handleDialogClick);
-  document.querySelectorAll("dialog:not(.alarm-drawer)").forEach((dialog) => dialog.addEventListener("close", restoreDialogFocus));
   document.querySelectorAll("time[datetime]").forEach(localizeTime);
   initializeDrawer();
   initializePolling();

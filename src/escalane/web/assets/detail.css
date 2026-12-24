@@ -104,6 +104,18 @@
   border-top: var(--hairline) solid var(--line);
 }
 
+.delete-link {
+  margin: var(--space-5) 0 0;
+}
+
+/* Without JavaScript the action forms follow the page instead of opening as dialogs. */
+.action-form {
+  max-width: 36rem;
+  margin-top: var(--space-6);
+  padding-top: var(--space-5);
+  border-top: var(--hairline) solid var(--line);
+}
+
 .note-panel textarea {
   min-height: 5rem;
   margin-bottom: var(--space-3);

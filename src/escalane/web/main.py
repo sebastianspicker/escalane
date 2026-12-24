@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from arq.connections import ArqRedis
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from escalane import __version__
 from escalane.config.settings import Settings, get_settings
@@ -22,7 +24,7 @@ from escalane.persistence.session import create_sessionmaker
 from escalane.telemetry.logging import configure_logging
 from escalane.telemetry.metrics import record_http_request
 from escalane.web.deps import is_secure_request
-from escalane.web.errors import install_exception_handlers
+from escalane.web.errors import install_exception_handlers, server_error_response
 from escalane.web.routes import ALL_ROUTERS
 
 logger = logging.getLogger("escalane")
@@ -60,7 +62,7 @@ async def _close_lifespan_resources(
     """Close only resources owned by this lifespan, preserving injected test fixtures."""
     if injected_redis is None and redis is not None:
         try:
-            await redis.close()
+            await redis.aclose()
         except Exception:
             logger.exception("api_redis_close_failed")
     if injected_engine is None and engine is not None:
@@ -85,6 +87,11 @@ def _lifespan(
         resolved_settings.validate_runtime_configuration()
         configure_logging(resolved_settings.log_level)
         app.state.settings = resolved_settings
+        channels = resolved_settings.notification_channels()
+        if channels or resolved_settings.simulation_enabled:
+            logger.info("notification_channels", extra={"channels": channels})
+        else:
+            logger.warning("no_notification_channel_configured")
 
         engine: AsyncEngine | None = None
         redis: Any | None = None
@@ -155,7 +162,9 @@ def _install_observability_middleware(app: FastAPI) -> None:
                 status_code=500,
                 duration_ms=duration_ms,
             )
-            raise
+            response = server_error_response(request)
+            response.headers["X-Request-ID"] = request_id
+            return response
 
         duration_ms = int((time.perf_counter() - start) * 1000)
         response.headers["X-Request-ID"] = request_id
@@ -215,12 +224,60 @@ def _install_security_headers_middleware(app: FastAPI) -> None:
         )
         response.headers.setdefault("Content-Security-Policy", csp_policy)
 
-        # ACK URLs contain bearer capabilities and must not be cached.
-        if request.url.path.startswith("/a/"):
+        # Pages, exports and API answers carry names, rooms and tokens. Only the static
+        # assets may stay in a cache.
+        if not request.url.path.startswith("/admin/assets/"):
             response.headers["Cache-Control"] = "no-store"
-            response.headers["Pragma"] = "no-cache"
 
         return response
+
+
+class _BodyLimitMiddleware:
+    """Stop reading a request body at a fixed size, before any route checks a key.
+
+    The largest valid body is a 1 MiB seed in a form, which URL encoding can triple.
+    """
+
+    def __init__(self, app: ASGIApp, *, max_bytes: int = 4 * 1024 * 1024) -> None:
+        self._app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        declared = Headers(scope=scope).get("content-length", "")
+        too_large = declared.isascii() and declared.isdigit() and int(declared) > self._max_bytes
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            if too_large:
+                raise HTTPException(status_code=413, detail="payload_too_large")
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self._max_bytes:
+                raise HTTPException(status_code=413, detail="payload_too_large")
+            return message
+
+        await self._app(scope, limited_receive, send)
+
+
+class _TrailingSlashMiddleware:
+    """Serve ``/path/`` as ``/path``.
+
+    Starlette would redirect instead, and behind a TLS proxy it redirects to ``http://``,
+    which sends acknowledgement links and device tokens in clear text.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "")
+        if scope["type"] == "http" and len(path) > 1 and path.endswith("/"):
+            scope = {**scope, "path": path[:-1], "raw_path": path[:-1].encode()}
+        await self._app(scope, receive, send)
 
 
 def create_app(
@@ -235,8 +292,10 @@ def create_app(
     app = FastAPI(
         title="Escalane",
         version=__version__,
-        docs_url="/docs" if resolved_settings.enable_api_docs else None,
-        redoc_url="/redoc" if resolved_settings.enable_api_docs else None,
+        # The interactive pages load scripts from another host, which the CSP blocks.
+        docs_url=None,
+        redoc_url=None,
+        redirect_slashes=False,
         openapi_url="/openapi.json" if resolved_settings.enable_api_docs else None,
         lifespan=_lifespan(
             settings=resolved_settings,
@@ -245,8 +304,11 @@ def create_app(
         ),
     )
 
-    _install_security_headers_middleware(app)
+    # The middleware added last runs first. The headers must also cover error answers.
+    app.add_middleware(_BodyLimitMiddleware)
     _install_observability_middleware(app)
+    _install_security_headers_middleware(app)
+    app.add_middleware(_TrailingSlashMiddleware)
     install_exception_handlers(app)
 
     assets_dir = Path(__file__).with_name("assets")

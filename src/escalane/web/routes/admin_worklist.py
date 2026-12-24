@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Cookie, Depends, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from escalane.alarms.dashboard import dashboard_counts, dashboard_revision
 from escalane.alarms.queries import (
     CONSOLE_SEVERITY_FILTERS,
+    InvalidAlarmCursor,
     SortField,
     SortOrder,
     list_worklist_page,
@@ -22,22 +22,22 @@ from escalane.config.settings import Settings
 from escalane.persistence.models import Alarm, AlarmStatus
 from escalane.web.admin_session import pop_flash
 from escalane.web.console import (
+    local_redirect,
     render_page,
     requested_locale,
     session_from_request,
 )
 from escalane.web.deps import get_app_settings, get_redis, get_session
-from escalane.web.i18n import SUPPORTED_LOCALES
 
 router = APIRouter()
 _CONSOLE_SEVERITY_PATTERN = f"^({'|'.join(CONSOLE_SEVERITY_FILTERS)})$"
 
 
-def _next_page_url(request: Request, cursor: uuid.UUID | None) -> str | None:
+def _next_page_url(request: Request, cursor: str | None) -> str | None:
     if cursor is None:
         return None
     query = [(key, value) for key, value in request.query_params.multi_items() if key != "cursor"]
-    query.append(("cursor", str(cursor)))
+    query.append(("cursor", cursor))
     return f"{request.url.path}?{urlencode(query)}"
 
 
@@ -56,12 +56,16 @@ def _filter_url(request: Request, locale: str, **updates: str | None) -> str:
     return f"/admin?{urlencode(query)}"
 
 
-def _export_url(status_filter: str | None, severity_filter: str | None, export_format: str) -> str:
+def _export_url(
+    status_filter: str | None, severity_filter: str | None, search: str | None, export_format: str
+) -> str:
     query = [("format", export_format)]
     if status_filter:
         query.append(("status", status_filter))
     if severity_filter:
         query.append(("severity", severity_filter))
+    if search:
+        query.append(("search", search))
     return f"/admin/export?{urlencode(query)}"
 
 
@@ -85,6 +89,7 @@ def _worklist_row(
         "source": alarm.source,
         "severity": alarm.severity,
         "owner": alarm.acked_by,
+        "acked": alarm.acked_at is not None,
         "detail_url": f"/admin/alarms/{alarm.id}?lang={locale}",
     }
 
@@ -103,35 +108,36 @@ async def admin_dashboard(
     search: str | None = Query(default=None, max_length=120),
     sort_by: str = Query(default="created_at", pattern="^(created_at|status|severity)$"),
     order: str = Query(default="desc", pattern="^(asc|desc)$"),
-    cursor: uuid.UUID | None = Query(default=None),
+    cursor: str | None = Query(default=None, max_length=200),
     limit: int = Query(default=50, ge=1, le=100),
     lang: str | None = Query(default=None),
     admin_session: str | None = Cookie(default=None),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
-) -> HTMLResponse:
+) -> Response:
     locale = requested_locale(request, lang)
     browser_session = await session_from_request(request, settings, admin_session, extend=True)
     page_revision = await _revision(session)
-    page = await list_worklist_page(
-        session,
-        status_filter=status_filter,
-        severity_filter=severity_filter,
-        search=search,
-        sort_by=SortField(sort_by),
-        sort_order=SortOrder(order),
-        cursor=cursor,
-        limit=limit,
-    )
+    try:
+        page = await list_worklist_page(
+            session,
+            status_filter=status_filter,
+            severity_filter=severity_filter,
+            search=search,
+            sort_by=SortField(sort_by),
+            sort_order=SortOrder(order),
+            cursor=cursor,
+            limit=limit,
+        )
+    except InvalidAlarmCursor:
+        return local_redirect(_filter_url(request, locale))
     flash = await pop_flash(get_redis(request), browser_session)
     return render_page(
         request,
         "admin_worklist.html",
         locale,
-        persist_locale=lang in SUPPORTED_LOCALES,
         alarms=[_worklist_row(row.alarm, row.person, row.room, locale) for row in page.rows],
         counts=await dashboard_counts(session, get_redis(request)),
-        statuses=[item.value for item in AlarmStatus],
         filters={
             "status": status_filter or "",
             "severity": severity_filter or "",
@@ -148,8 +154,9 @@ async def admin_dashboard(
             for severity in CONSOLE_SEVERITY_FILTERS
         },
         all_severities_url=_filter_url(request, locale, severity=None),
-        export_csv_url=_export_url(status_filter, severity_filter, "csv"),
-        export_json_url=_export_url(status_filter, severity_filter, "json"),
+        all_statuses_url=_filter_url(request, locale, status=None),
+        export_csv_url=_export_url(status_filter, severity_filter, search, "csv"),
+        export_json_url=_export_url(status_filter, severity_filter, search, "json"),
         poll_url=f"/admin/revision?lang={locale}",
         poll_interval=15,
         revision=page_revision,

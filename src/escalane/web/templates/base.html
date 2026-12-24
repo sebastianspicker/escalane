@@ -18,16 +18,17 @@
   <header class="site-header">
     <div class="utility-bar">
       <div class="brand-cluster">
-        <a class="brand" href="{{ worklist_url|default('/admin') }}">
+        {% set home = worklist_url|default('/admin') %}
+        <{{ 'a' if home else 'span' }} class="brand"{% if home %} href="{{ home }}"{% endif %}>
           <img src="/admin/assets/escalane-mark.svg" alt="" width="48" height="48">
           <span class="brand-copy"><strong>{{ t('product_name') }}</strong>{% if operator_name %}<small>{{ t('operator_console') }}</small>{% endif %}</span>
-        </a>
+        </{{ 'a' if home else 'span' }}>
         {% if simulation_enabled %}<span class="environment-label">{{ t('simulation') }}</span>{% endif %}
       </div>
       {% if not operator_name %}
       <div class="session-tools">
         {{ theme_toggle(t) }}
-        {% if locales %}{{ language_select(locale, locales, t, current_path|default('/admin')) }}{% endif %}
+        {% if locales and current_path|default('/admin') %}{{ language_select(locale, locales, t, current_path|default('/admin'), current_query|default([])) }}{% endif %}
       </div>
       {% endif %}
     </div>
@@ -72,7 +73,7 @@
           </p>
           <div class="session-controls">
             {{ theme_toggle(t) }}
-            {% if locales %}{{ language_select(locale, locales, t, current_path|default('/admin')) }}{% endif %}
+            {% if locales %}{{ language_select(locale, locales, t, current_path|default('/admin'), current_query|default([])) }}{% endif %}
             {% if logout_action %}
             <form class="logout-form" method="post" action="{{ logout_action }}">
               {% if csrf_token %}<input type="hidden" name="csrf_token" value="{{ csrf_token }}">{% endif %}

@@ -6,7 +6,7 @@ from typing import Annotated, Any
 from urllib.parse import urlparse
 
 from fastapi import Cookie, Depends, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from escalane.config.settings import Settings
 from escalane.web.admin_session import (
@@ -57,6 +57,7 @@ def base_context(request: Request, locale: str, **values: Any) -> dict[str, Any]
     return {
         **translation_context(locale),
         "current_path": request.url.path,
+        "current_query": kept_query(request),
         "worklist_url": f"/admin?lang={locale}",
         "asset_url": "/admin/assets/ui.css",
         "script_url": "/admin/assets/ui.js",
@@ -65,23 +66,33 @@ def base_context(request: Request, locale: str, **values: Any) -> dict[str, Any]
     }
 
 
+def persist_requested_locale(request: Request, response: Response) -> None:
+    """Remember a language that the person has just chosen."""
+    chosen = request.query_params.get("lang")
+    if chosen in SUPPORTED_LOCALES:
+        response.set_cookie(
+            "ui_locale", canonical_locale(chosen), max_age=31_536_000, samesite="lax"
+        )
+
+
+def kept_query(request: Request) -> list[tuple[str, str]]:
+    """Return the query parameters that a language change must not lose."""
+    return [(key, value) for key, value in request.query_params.multi_items() if key != "lang"]
+
+
 def render_page(
     request: Request,
     template: str,
     locale: str,
     *,
     status_code: int = 200,
-    persist_locale: bool = False,
     **context: Any,
 ) -> HTMLResponse:
     response = HTMLResponse(
         render_template(template, **base_context(request, locale, **context)),
         status_code=status_code,
     )
-    if persist_locale:
-        response.set_cookie(
-            "ui_locale", canonical_locale(locale), max_age=31_536_000, samesite="lax"
-        )
+    persist_requested_locale(request, response)
     refreshed = getattr(request.state, "refreshed_admin_session", None)
     if refreshed is not None:
         # Slide the cookie with the Redis TTL so active operators are not cut off

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -26,6 +27,10 @@ from escalane.alarms.outbox import (
 )
 from escalane.config.errors import ConflictError, NotFoundError
 from escalane.persistence.models import Alarm, AlarmEventOutbox, AlarmNote, AlarmStatus
+
+# The alphabet of secrets.token_urlsafe(). Anything else is not a link of ours, and
+# PostgreSQL would reject some of it, such as a NUL character, with an error.
+_ACK_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 
 _ALLOWED_TRANSITIONS: dict[AlarmStatus, set[AlarmStatus]] = {
     AlarmStatus.TRIGGERED: {
@@ -63,11 +68,17 @@ class AlarmPatchCommand:
 
 @dataclass(frozen=True)
 class BulkStateOutcome:
-    """Per-request counts of one bulk state command, with absent IDs in request order."""
+    """Per-request counts of one bulk state command, with absent IDs in request order.
+
+    ``conflicts`` names the unchanged alarms whose state does not allow the command, as
+    opposed to those that were already in the requested state.
+    """
 
     changed: int
     unchanged: int
     missing: list[uuid.UUID]
+    conflicts: list[uuid.UUID]
+    pending: int = 0
 
 
 def _merge_json_object(
@@ -223,6 +234,8 @@ def _transition_values(
 
 async def get_alarm_by_ack_token(session: AsyncSession, ack_token: str) -> Alarm | None:
     """Resolve a capability token while hiding soft-deleted alarms."""
+    if not _ACK_TOKEN.fullmatch(ack_token):
+        return None
     result: Alarm | None = await session.scalar(select(Alarm).where(Alarm.ack_token == ack_token))
     if result and result.deleted_at is not None:
         raise NotFoundError("alarm")
@@ -362,6 +375,10 @@ async def apply_alarm_state_change(
     return AlarmStateOutcome(changed=changed, published=published, pending=pending)
 
 
+def _allows(alarm: Alarm, target_status: AlarmStatus) -> bool:
+    return target_status in _ALLOWED_TRANSITIONS.get(alarm.status, set())
+
+
 async def apply_bulk_state_change(
     session: AsyncSession,
     redis: Any,
@@ -374,8 +391,9 @@ async def apply_bulk_state_change(
 ) -> BulkStateOutcome:
     """Apply one state command to each active alarm independently, in request order.
 
-    Each alarm commits on its own, so a concurrent state conflict counts as
-    unchanged instead of aborting the batch. Deleted or unknown IDs are missing.
+    Each alarm commits on its own, so a conflict or a deletion at the same moment
+    affects only that alarm. An alarm that somebody has just acknowledged can still be
+    resolved, so a lost update is tried once more from the fresh state.
     """
     alarms = (
         await session.scalars(
@@ -385,26 +403,40 @@ async def apply_bulk_state_change(
     by_id = {alarm.id: alarm for alarm in alarms}
     changed = 0
     unchanged = 0
+    pending = 0
     missing: list[uuid.UUID] = []
+    conflicts: list[uuid.UUID] = []
     for alarm_id in alarm_ids:
         alarm = by_id.get(alarm_id)
         if alarm is None:
             missing.append(alarm_id)
             continue
+        outcome: AlarmStateOutcome | None = None
         try:
-            outcome = await apply_alarm_state_change(
-                session,
-                redis,
-                alarm,
-                target_status=target_status,
-                actor=actor,
-                note=note,
-                logger=logger,
-            )
-        except ConflictError:
+            for _attempt in range(2):
+                try:
+                    outcome = await apply_alarm_state_change(
+                        session,
+                        redis,
+                        alarm,
+                        target_status=target_status,
+                        actor=actor,
+                        note=note,
+                        logger=logger,
+                    )
+                    break
+                except ConflictError:
+                    if not _allows(alarm, target_status):
+                        break
+        except NotFoundError:
+            missing.append(alarm_id)
+            continue
+        if outcome is None:
             unchanged += 1
+            conflicts.append(alarm_id)
             continue
         if outcome.pending:
+            pending += 1
             logger.warning(
                 "bulk_event_delivery_pending",
                 extra={
@@ -416,7 +448,13 @@ async def apply_bulk_state_change(
             changed += 1
         else:
             unchanged += 1
-    return BulkStateOutcome(changed=changed, unchanged=unchanged, missing=missing)
+    return BulkStateOutcome(
+        changed=changed,
+        unchanged=unchanged,
+        missing=missing,
+        conflicts=conflicts,
+        pending=pending,
+    )
 
 
 async def apply_alarm_patch(
@@ -443,12 +481,15 @@ async def apply_alarm_patch(
         values["severity"] = command.severity
 
     if values:
-        await session.execute(
+        result = await session.execute(
             update(Alarm)
             .where(Alarm.id == alarm.id, Alarm.deleted_at.is_(None))
             .values(values)
             .execution_options(synchronize_session=False)
         )
+        if cast(CursorResult[Any], result).rowcount != 1:
+            await session.rollback()
+            raise NotFoundError("alarm")
 
     await session.commit()
     await session.refresh(alarm)

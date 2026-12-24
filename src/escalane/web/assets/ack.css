@@ -55,7 +55,6 @@
   font-weight: 700;
   letter-spacing: var(--tracking-label);
   text-transform: uppercase;
-  opacity: 0.85;
 }
 
 .responder-band h1,
@@ -164,9 +163,12 @@
   border-radius: var(--radius-2);
 }
 
-.completion-message::before {
+.completion-message > * {
+  display: block;
+}
+
+.completion-message.is-yours > strong::before {
   margin-right: var(--space-2);
-  font-weight: 800;
   content: "✓";
 }
 

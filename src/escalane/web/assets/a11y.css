@@ -42,7 +42,6 @@
   .definition-list,
   .action-panel,
   .auth-panel,
-  .panel,
   .form-panel,
   .records-panel,
   .editor-panel,
@@ -79,7 +78,14 @@
   }
 
   .alarm-row.selected {
-    outline: 2px solid Highlight;
+    outline: 2px dashed Highlight;
     outline-offset: -2px;
+  }
+
+  /* Focus has to win over the marks for the current page and for selected rows. */
+  a[aria-current]:focus-visible,
+  .alarm-row:focus-visible {
+    outline: 4px solid CanvasText;
+    outline-offset: -4px;
   }
 }

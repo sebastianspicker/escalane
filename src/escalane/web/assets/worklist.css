@@ -23,8 +23,25 @@
   white-space: nowrap;
 }
 
-.live-pill time {
-  color: var(--ink-2);
+.live-pill.is-offline {
+  padding-inline: var(--space-2);
+  color: var(--ink);
+  border: var(--hairline) solid var(--warning);
+  border-radius: var(--radius-2);
+  font-weight: 700;
+  white-space: normal;
+}
+
+/* A different shape as well as a different colour: the dot becomes a hollow square. */
+.live-pill.is-offline .live-dot {
+  background: transparent;
+  border: 2px solid var(--warning);
+  border-radius: 0;
+}
+
+.status-all {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
 }
 
 .live-dot {
@@ -216,10 +233,6 @@
   font-weight: 700;
   letter-spacing: var(--tracking-label);
   text-transform: uppercase;
-}
-
-.js-ready .filter-submit {
-  display: none;
 }
 
 .search-control {
@@ -489,6 +502,12 @@
   width: 15rem;
   min-height: var(--control-height-small);
   font-size: var(--text-sm);
+}
+
+/* The bar has the colour of the normal focus ring. */
+.bulk-reason input:focus-visible {
+  outline-color: var(--on-ink);
+  box-shadow: 0 0 0 2px var(--ink);
 }
 
 .pagination {

@@ -30,14 +30,10 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "severity": "Severity",
         "owner": "Owner",
         "unassigned": "Unassigned",
-        "acknowledged_by": "Acknowledged by",
-        "actions": "Actions",
         "details": "Details",
         "acknowledge": "Acknowledge",
         "resolve": "Resolve",
         "cancel": "Cancel",
-        "save": "Save",
-        "filter": "Filter",
         "no_alarms": "No alarms match this view.",
         "alarm_details": "Alarm details",
         "activity": "Activity",
@@ -109,16 +105,11 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "order": "Order",
         "newest_first": "Newest first",
         "oldest_first": "Oldest first",
-        "updated": "Updated",
-        "live": "Live",
         "all": "All",
-        "severity_filter": "Filter by severity",
         "clear_selection": "Clear selection",
         "theme": "Theme",
         "switch_to_dark_theme": "Switch to dark theme",
         "switch_to_light_theme": "Switch to light theme",
-        "just_now": "just now",
-        "seconds_ago": "{seconds} seconds ago",
         "apply_filters": "Apply filters",
         "export_csv": "Export CSV",
         "export_json": "Export JSON",
@@ -141,10 +132,6 @@ CATALOGUE: dict[str, dict[str, str]] = {
             "Cancel only when the alarm should no longer be handled. A reason is required."
         ),
         "keep_alarm_open": "Keep alarm open",
-        "acknowledgement_complete": (
-            "Someone already has this alarm, or it has been closed. "
-            "There is nothing more to do here."
-        ),
         "sign_in_context": (
             "The operator console for alarm intake, acknowledgement, and escalation. "
             "Every action is recorded with your name."
@@ -224,10 +211,6 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "open_full_detail": "Open full alarm detail",
         "alarm_from": "Alarm from",
         "add_name_or_note": "Add your name or a note",
-        "alarm_acknowledged": "Alarm acknowledged. Escalation has stopped.",
-        "alarm_acknowledged_delivery_pending": (
-            "Alarm acknowledged. Notifications are queued for the worker."
-        ),
         "flash_acknowledged": "Alarm acknowledged. Escalation has stopped.",
         "flash_acknowledged_pending": (
             "Alarm acknowledged. Notifications are queued for the worker."
@@ -236,13 +219,96 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "flash_resolved_pending": "Alarm resolved. Notifications are queued for the worker.",
         "flash_cancelled": "Alarm cancelled. The reason is recorded in the activity.",
         "flash_cancelled_pending": "Alarm cancelled. Notifications are queued for the worker.",
-        "flash_bulk": "{changed} changed · {unchanged} already in that state · {missing} not found",
         "note_added": "Note added to the activity.",
         "alarm_deleted": "Alarm removed from the worklist.",
         "add_sites": "Add site",
         "add_rooms": "Add room",
         "add_people": "Add person",
         "add_devices": "Add device",
+        "live_updated": "Live, checked {seconds} s ago",
+        "loaded_once": "As of page load",
+        "connection_lost": "Connection lost. Data from {time}",
+        "session_ended": "Your session has ended. Copy what you typed, then reload to sign in.",
+        "all_statuses": "All statuses",
+        "most_urgent_first": "Most urgent first",
+        "least_urgent_first": "Least urgent first",
+        "responder_without_name": "Responder without a name",
+        "delete_alarm": "Delete alarm",
+        "delete_help": (
+            "The alarm disappears from the list and paging stops. The record and your reason "
+            "are kept."
+        ),
+        "keep_alarm": "Keep the alarm",
+        "ack_yours": "You have this alarm",
+        "ack_yours_help": "Escalation has stopped. Nobody else will be paged.",
+        "ack_taken_by": "{name} has this alarm",
+        "ack_taken": "Someone has this alarm",
+        "ack_taken_since": "Acknowledged",
+        "ack_taken_help": "Escalation has stopped.",
+        "ack_closed_title": "This alarm is closed",
+        "ack_closed_help": "There is nothing more to do here.",
+        "ack_note_lost": (
+            "Someone else was faster, so your note was not saved. Tell them directly if it matters."
+        ),
+        "ack_press_again": (
+            "This page was open for a long time. Press the button once more to acknowledge "
+            "the alarm."
+        ),
+        "ack_too_long": "The name or note is too long. Shorten it and try again.",
+        "flash_bulk_changed": "{count} changed",
+        "flash_bulk_already": "{count} already in that state",
+        "flash_bulk_missing": "{count} not found",
+        "flash_bulk_refused": "{count} refused because of their state",
+        "flash_bulk_pending": "{count} waiting for the worker to notify others",
+        "unchanged_triggered": "Nothing changed. The alarm is still waiting for someone.",
+        "unchanged_acknowledged": (
+            "Nothing changed. Someone else has already acknowledged this alarm."
+        ),
+        "unchanged_resolved": "Nothing changed. This alarm was already resolved.",
+        "unchanged_cancelled": "Nothing changed. This alarm was already cancelled.",
+        "text_kept_as_note": "Your text was saved as a note.",
+        "event_created": "Alarm created",
+        "event_step": "Step {step}",
+        "event_recipient": "{channel} to {target}",
+        "event_unnamed_responder": "A responder without a name",
+        "event_unknown_actor": "System",
+        "event_ack": "{actor} acknowledged the alarm",
+        "event_resolve": "{actor} resolved the alarm",
+        "event_cancel": "{actor} cancelled the alarm",
+        "event_delete": "{actor} deleted the alarm",
+        "channel_sms": "SMS",
+        "channel_signal": "Signal",
+        "channel_email": "Email",
+        "channel_webhook": "Webhook",
+        "channel_zammad": "Ticket",
+        "channel_none": "Paging",
+        "result_ok": "sent",
+        "result_error": "failed, will be tried again",
+        "result_permanent_error": "failed for good",
+        "result_skipped": "not sent",
+        "result_exhausted": "gave up after all attempts",
+        "result_pending": "in progress",
+        "system_application": "Application",
+        "system_database": "Database",
+        "system_redis": "Redis",
+        "system_worker": "Worker",
+        "system_simulation": "Simulation",
+        "state_ok": "OK",
+        "state_error": "Error",
+        "state_missing": "Not running",
+        "state_enabled": "On",
+        "state_disabled": "Off",
+        "audit_create": "Created {resource}",
+        "audit_update": "Changed {resource}",
+        "audit_deactivate": "Deactivated {resource}",
+        "audit_delete": "Deleted {resource}",
+        "audit_import": "Imported {resource}",
+        "audit_type_sites": "a site",
+        "audit_type_rooms": "a room",
+        "audit_type_people": "a person",
+        "audit_type_devices": "a device",
+        "audit_type_escalation_policy": "the escalation policy",
+        "audit_type_configuration": "configuration",
     },
     "de": {
         "product_name": "Escalane",
@@ -267,14 +333,10 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "severity": "Dringlichkeit",
         "owner": "Übernahme",
         "unassigned": "Nicht zugewiesen",
-        "acknowledged_by": "Übernommen von",
-        "actions": "Aktionen",
         "details": "Details",
         "acknowledge": "Übernehmen",
         "resolve": "Abschließen",
         "cancel": "Abbrechen",
-        "save": "Speichern",
-        "filter": "Filtern",
         "no_alarms": "Keine Alarme in dieser Ansicht.",
         "alarm_details": "Alarmdetails",
         "activity": "Verlauf",
@@ -348,16 +410,11 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "order": "Reihenfolge",
         "newest_first": "Neueste zuerst",
         "oldest_first": "Älteste zuerst",
-        "updated": "Aktualisiert",
-        "live": "Live",
         "all": "Alle",
-        "severity_filter": "Nach Dringlichkeit filtern",
         "clear_selection": "Auswahl aufheben",
         "theme": "Darstellung",
         "switch_to_dark_theme": "Zum dunklen Design wechseln",
         "switch_to_light_theme": "Zum hellen Design wechseln",
-        "just_now": "gerade eben",
-        "seconds_ago": "vor {seconds} Sekunden",
         "apply_filters": "Filter anwenden",
         "export_csv": "CSV exportieren",
         "export_json": "JSON exportieren",
@@ -381,9 +438,6 @@ CATALOGUE: dict[str, dict[str, str]] = {
             "Eine Begründung ist erforderlich."
         ),
         "keep_alarm_open": "Alarm geöffnet lassen",
-        "acknowledgement_complete": (
-            "Dieser Alarm ist bereits übernommen oder abgeschlossen. Hier ist nichts mehr zu tun."
-        ),
         "sign_in_context": (
             "Die Bedienoberfläche für Alarmannahme, Übernahme und Eskalation. "
             "Jede Aktion wird mit Ihrem Namen protokolliert."
@@ -469,33 +523,134 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "open_full_detail": "Vollständige Alarmdetails öffnen",
         "alarm_from": "Alarm aus",
         "add_name_or_note": "Namen oder Notiz hinzufügen",
-        "alarm_acknowledged": "Alarm übernommen. Die Eskalation ist beendet.",
-        "alarm_acknowledged_delivery_pending": (
-            "Alarm übernommen. Benachrichtigungen warten auf den Worker."
-        ),
         "flash_acknowledged": "Alarm übernommen. Die Eskalation ist beendet.",
         "flash_acknowledged_pending": "Alarm übernommen. Benachrichtigungen warten auf den Worker.",
         "flash_resolved": "Alarm abgeschlossen.",
         "flash_resolved_pending": "Alarm abgeschlossen. Benachrichtigungen warten auf den Worker.",
         "flash_cancelled": "Alarm storniert. Der Grund steht im Verlauf.",
         "flash_cancelled_pending": "Alarm storniert. Benachrichtigungen warten auf den Worker.",
-        "flash_bulk": (
-            "{changed} geändert · {unchanged} bereits in diesem Status · {missing} nicht gefunden"
-        ),
         "note_added": "Notiz zum Verlauf hinzugefügt.",
         "alarm_deleted": "Alarm aus der Übersicht entfernt.",
         "add_sites": "Standort hinzufügen",
         "add_rooms": "Raum hinzufügen",
         "add_people": "Person hinzufügen",
         "add_devices": "Gerät hinzufügen",
+        "live_updated": "Live, geprüft vor {seconds} s",
+        "loaded_once": "Stand beim Laden",
+        "connection_lost": "Verbindung verloren. Stand von {time}",
+        "session_ended": (
+            "Ihre Sitzung ist beendet. Kopieren Sie eingegebenen Text und laden Sie die Seite"
+            " dann neu."
+        ),
+        "all_statuses": "Alle Status",
+        "most_urgent_first": "Dringendste zuerst",
+        "least_urgent_first": "Dringendste zuletzt",
+        "responder_without_name": "Hilfsperson ohne Namen",
+        "delete_alarm": "Alarm löschen",
+        "delete_help": (
+            "Der Alarm verschwindet aus der Liste, und niemand wird mehr benachrichtigt. Der "
+            "Datensatz und Ihr Grund bleiben erhalten."
+        ),
+        "keep_alarm": "Alarm behalten",
+        "ack_yours": "Sie haben diesen Alarm übernommen",
+        "ack_yours_help": "Die Eskalation ist gestoppt. Niemand sonst wird benachrichtigt.",
+        "ack_taken_by": "{name} hat diesen Alarm übernommen",
+        "ack_taken": "Dieser Alarm ist übernommen",
+        "ack_taken_since": "Übernommen",
+        "ack_taken_help": "Die Eskalation ist gestoppt.",
+        "ack_closed_title": "Dieser Alarm ist abgeschlossen",
+        "ack_closed_help": "Hier ist nichts mehr zu tun.",
+        "ack_note_lost": (
+            "Jemand anderes war schneller, deshalb wurde Ihre Notiz nicht gespeichert. Geben "
+            "Sie wichtige Hinweise direkt weiter."
+        ),
+        "ack_press_again": (
+            "Diese Seite war lange geöffnet. Drücken Sie die Schaltfläche noch einmal, um den"
+            " Alarm zu übernehmen."
+        ),
+        "ack_too_long": (
+            "Name oder Notiz ist zu lang. Kürzen Sie den Text und versuchen Sie es erneut."
+        ),
+        "flash_bulk_changed": "{count} geändert",
+        "flash_bulk_already": "{count} bereits in diesem Status",
+        "flash_bulk_missing": "{count} nicht gefunden",
+        "flash_bulk_refused": "{count} wegen ihres Status abgelehnt",
+        "flash_bulk_pending": "{count} warten auf den Worker, der andere benachrichtigt",
+        "unchanged_triggered": "Es wurde nichts geändert. Der Alarm wartet noch auf jemanden.",
+        "unchanged_acknowledged": (
+            "Es wurde nichts geändert. Jemand anderes hat diesen Alarm bereits übernommen."
+        ),
+        "unchanged_resolved": "Es wurde nichts geändert. Dieser Alarm war bereits abgeschlossen.",
+        "unchanged_cancelled": "Es wurde nichts geändert. Dieser Alarm war bereits storniert.",
+        "text_kept_as_note": "Ihr Text wurde als Notiz gespeichert.",
+        "event_created": "Alarm erstellt",
+        "event_step": "Stufe {step}",
+        "event_recipient": "{channel} an {target}",
+        "event_unnamed_responder": "Eine Hilfsperson ohne Namen",
+        "event_unknown_actor": "System",
+        "event_ack": "{actor} hat den Alarm übernommen",
+        "event_resolve": "{actor} hat den Alarm abgeschlossen",
+        "event_cancel": "{actor} hat den Alarm storniert",
+        "event_delete": "{actor} hat den Alarm gelöscht",
+        "channel_sms": "SMS",
+        "channel_signal": "Signal",
+        "channel_email": "E-Mail",
+        "channel_webhook": "Webhook",
+        "channel_zammad": "Ticket",
+        "channel_none": "Benachrichtigung",
+        "result_ok": "gesendet",
+        "result_error": "fehlgeschlagen, wird wiederholt",
+        "result_permanent_error": "endgültig fehlgeschlagen",
+        "result_skipped": "nicht gesendet",
+        "result_exhausted": "nach allen Versuchen aufgegeben",
+        "result_pending": "in Arbeit",
+        "system_application": "Anwendung",
+        "system_database": "Datenbank",
+        "system_redis": "Redis",
+        "system_worker": "Worker",
+        "system_simulation": "Simulation",
+        "state_ok": "OK",
+        "state_error": "Fehler",
+        "state_missing": "Läuft nicht",
+        "state_enabled": "An",
+        "state_disabled": "Aus",
+        "audit_create": "Angelegt: {resource}",
+        "audit_update": "Geändert: {resource}",
+        "audit_deactivate": "Deaktiviert: {resource}",
+        "audit_delete": "Gelöscht: {resource}",
+        "audit_import": "Importiert: {resource}",
+        "audit_type_sites": "Standort",
+        "audit_type_rooms": "Raum",
+        "audit_type_people": "Person",
+        "audit_type_devices": "Gerät",
+        "audit_type_escalation_policy": "Eskalationsregel",
+        "audit_type_configuration": "Konfiguration",
     },
 }
 
 
+def _language_preferences(value: str) -> list[str]:
+    """Return primary language codes of an Accept-Language value, most wanted first."""
+    weighted: list[tuple[float, str]] = []
+    for item in value.split(","):
+        tag, _, parameters = item.partition(";")
+        name, _, weight = parameters.partition("=")
+        try:
+            quality = float(weight) if name.strip() == "q" else 1.0
+        except ValueError:
+            quality = 0.0
+        if quality > 0:
+            weighted.append((quality, tag.strip().replace("_", "-").split("-", 1)[0].lower()))
+    # sorted() is stable, so equal weights keep the order of the header.
+    return [language for _quality, language in sorted(weighted, key=lambda item: -item[0])]
+
+
 def normalise_locale(value: str | None) -> str:
-    """Return a supported locale, accepting a standard Accept-Language prefix."""
-    candidate = (value or DEFAULT_LOCALE).replace("_", "-").split("-", 1)[0].lower()
-    return candidate if candidate in SUPPORTED_LOCALES else DEFAULT_LOCALE
+    """Return the first supported language of a locale or an Accept-Language header."""
+    for language in _language_preferences(value or DEFAULT_LOCALE):
+        if language in SUPPORTED_LOCALES:
+            return language
+    return DEFAULT_LOCALE
 
 
 def canonical_locale(value: str | None) -> str:

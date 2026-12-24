@@ -151,7 +151,6 @@ code {
 }
 
 /* Panel label: the engraved-label voice used for th, dt and section labels. */
-.panel-label,
 .section-title,
 .eyebrow {
   margin: 0 0 var(--space-3);

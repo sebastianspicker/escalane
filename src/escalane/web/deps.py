@@ -55,6 +55,7 @@ async def _throttle_admin_key(request: Request, settings: Settings, *, failed: b
         logger.warning("admin_key_throttle_unavailable", extra={"error": type(exc).__name__})
         return
     if limited:
+        logger.warning("admin_key_throttled", extra={"client_ip": get_client_ip(request, settings)})
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed admin key attempts. Wait one minute and try again.",

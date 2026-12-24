@@ -132,7 +132,7 @@ class TriggerService:
             session: Database session
             redis: Redis connection for the job queue and rejected-token counters
             settings: Application settings
-            rate_limit_bucket: Minute bucket for rejected tokens; None disables counting
+            rate_limit_bucket: Current minute for the limits; None disables them
         """
         self._session = session
         self._redis = redis
@@ -252,12 +252,12 @@ class TriggerService:
         user_agent: str,
         event: str | None,
         request_id: str | None,
-    ) -> _StoredAlarm | None:
-        """Return the alarm for this press, new or existing; None for a rejected token."""
+    ) -> _StoredAlarm | TriggerResult:
+        """Return the alarm for this press, new or existing, or the refusal."""
         device = await self._lock_device(token)
         if device is None:
             await self._session.rollback()
-            return None
+            return await self._reject_token(token, client_ip)
         now = _now()
         existing = await self._recent_open_alarm(device, now)
         if existing is not None:
@@ -267,6 +267,16 @@ class TriggerService:
                 extra={"alarm_id": str(existing.id), "device_id": device.id},
             )
             return _StoredAlarm(existing.id, existing.status, is_duplicate=True)
+        if await self._over_limit(token):
+            await self._session.rollback()
+            logger.warning(
+                "rate_limit_exceeded",
+                extra={
+                    "token_hash": _hash_token_for_logging(token),
+                    "limit": self._settings.rate_limit_per_minute,
+                },
+            )
+            return TriggerResult.error(429, "Rate limit exceeded")
         alarm = await self._create_alarm(
             device,
             now=now,
@@ -302,28 +312,28 @@ class TriggerService:
             logger.exception("alarm_event_delivery_failed", extra={"alarm_id": str(alarm_id)})
         return False
 
-    async def _reject_token(self, token: str, client_ip: str) -> TriggerResult:
-        """Answer unknown and inactive tokens alike and slow down guessing by address.
+    async def _over_limit(self, subject: str) -> bool:
+        """Count one event per minute. Without Redis nothing is limited: a press comes first."""
+        if self._rate_limit_bucket is None:
+            return False
+        try:
+            async with asyncio.timeout(self._LIMIT_TIMEOUT_SECONDS):
+                count = await increment_with_expiry(
+                    self._redis, rate_limit_key(subject, self._rate_limit_bucket), 70
+                )
+        except Exception as exc:
+            logger.warning("trigger_limit_unavailable", extra={"error": type(exc).__name__})
+            return False
+        return count > self._settings.rate_limit_per_minute
 
-        A known, active device is never limited, however often its button is pressed.
-        """
+    async def _reject_token(self, token: str, client_ip: str) -> TriggerResult:
+        """Answer unknown and inactive tokens alike and slow down guessing by address."""
         logger.info(
             "trigger_device_rejected",
             extra={"client_ip": client_ip, "token_hash": _hash_token_for_logging(token)},
         )
-        if self._rate_limit_bucket is not None:
-            try:
-                async with asyncio.timeout(self._LIMIT_TIMEOUT_SECONDS):
-                    rejected = await increment_with_expiry(
-                        self._redis,
-                        rate_limit_key(f"trigger-rejected:{client_ip}", self._rate_limit_bucket),
-                        70,
-                    )
-            except Exception as exc:
-                logger.warning("trigger_limit_unavailable", extra={"error": type(exc).__name__})
-            else:
-                if rejected > self._settings.rate_limit_per_minute:
-                    return TriggerResult.error(429, "Rate limit exceeded")
+        if await self._over_limit(f"trigger-rejected:{client_ip}"):
+            return TriggerResult.error(429, "Rate limit exceeded")
         return TriggerResult.error(404, "Unknown or inactive device")
 
     async def process_trigger(
@@ -364,8 +374,8 @@ class TriggerService:
         else:
             return TriggerResult.error(500, "Alarm creation failed")
 
-        if stored is None:
-            return await self._reject_token(token, client_ip)
+        if isinstance(stored, TriggerResult):
+            return stored
 
         if not await self._publish_alarm_events(stored.alarm_id):
             logger.warning(

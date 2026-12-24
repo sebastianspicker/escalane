@@ -2,8 +2,9 @@
 <span class="status status-{{ status|lower }}"><span aria-hidden="true"></span>{{ t(status|lower) }}</span>
 {%- endmacro %}
 
-{% macro language_select(locale, locales, t, action) -%}
+{% macro language_select(locale, locales, t, action, query=()) -%}
 <form class="language-form" method="get" action="{{ action }}">
+  {% for name, value in query %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
   <label class="visually-hidden" for="lang">{{ t('language') }}</label>
   <select id="lang" name="lang" aria-label="{{ t('language') }}">
     {% for value in locales %}<option value="{{ value }}" {% if value == locale %}selected{% endif %}>{{ value|upper }}</option>{% endfor %}
@@ -22,21 +23,23 @@
 </button>
 {%- endmacro %}
 
-{# Flash keys are either catalogue keys, a lifecycle status, or bulk_<changed>_<unchanged>_<missing>. #}
+{# Flash keys are a catalogue key, a lifecycle status, unchanged_<status>[_noted], or
+   bulk_<changed>_<already>_<missing>_<refused>_<pending>. #}
 {% macro flash_notice(flash, t) -%}
 {% if flash %}
 {% set key = flash[1] %}
-{% if key.startswith('bulk_') and key.count('_') == 3 %}
-{% set parts = key.split('_') %}
-<p class="notice notice-{{ flash[0] }}" role="status">{{ t('flash_bulk', changed=parts[1], unchanged=parts[2], missing=parts[3]) }}</p>
+{% if key.startswith('bulk_') and key.count('_') == 5 %}
+{% set counts = key.split('_') %}
+<ul class="notice notice-{{ flash[0] }} notice-list" role="status">
+  <li>{{ t('flash_bulk_changed', count=counts[1]) }}</li>
+  {% for name in ('already', 'missing', 'refused', 'pending') %}{% if counts[loop.index + 1] != '0' %}<li>{{ t('flash_bulk_' ~ name, count=counts[loop.index + 1]) }}</li>{% endif %}{% endfor %}
+</ul>
+{% elif key.startswith('unchanged_') %}
+<p class="notice notice-{{ flash[0] }}" role="status">{{ t(key|replace('_noted', '')) }}{% if key.endswith('_noted') %} {{ t('text_kept_as_note') }}{% endif %}</p>
 {% elif key in ('acknowledged', 'resolved', 'cancelled') %}
 <p class="notice notice-{{ flash[0] }}" role="status">{{ t('flash_' ~ key ~ ('_pending' if flash[0] == 'warning' else '')) }}</p>
 {% else %}
 <p class="notice notice-{{ flash[0] }}" role="status">{{ t(key) }}</p>
 {% endif %}
 {% endif %}
-{%- endmacro %}
-
-{% macro responder_button(label, action, dialog_id='') -%}
-<button class="button button-primary responder-control" type="submit" form="{{ action }}"{% if dialog_id %} data-dialog-open="{{ dialog_id }}"{% endif %}>{{ label }}</button>
 {%- endmacro %}

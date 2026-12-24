@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from escalane.alarms.queries import (
     AlarmFilters,
+    InvalidAlarmCursor,
     SortField,
     SortOrder,
     alarm_statistics,
@@ -29,7 +29,7 @@ router = APIRouter(prefix="/v1/alarms", dependencies=[Depends(require_admin)])
 # changing the generated request-schema description.
 class AlarmListQuery(AlarmFilterIn):
     limit: int = Field(default=50, ge=1, le=200)
-    cursor: uuid.UUID | None = None
+    cursor: str | None = Field(default=None, max_length=200)
     sort_by: SortField = SortField.CREATED_AT
     sort_order: SortOrder = SortOrder.DESC
 
@@ -62,16 +62,19 @@ async def list_alarms(
     session: AsyncSession = Depends(get_session),
 ) -> list[AlarmOut]:
     """List alarms with filtering, pagination, and sorting."""
-    page = await list_alarm_page(
-        session,
-        _alarm_filters_from_query(query),
-        cursor=query.cursor,
-        sort_by=query.sort_by,
-        sort_order=query.sort_order,
-        limit=query.limit,
-    )
+    try:
+        page = await list_alarm_page(
+            session,
+            _alarm_filters_from_query(query),
+            cursor=query.cursor,
+            sort_by=query.sort_by,
+            sort_order=query.sort_order,
+            limit=query.limit,
+        )
+    except InvalidAlarmCursor as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if page.next_cursor is not None:
-        response.headers["X-Next-Cursor"] = str(page.next_cursor)
+        response.headers["X-Next-Cursor"] = page.next_cursor
 
     return [AlarmOut.model_validate(alarm, from_attributes=True) for alarm in page.alarms]
 
@@ -82,10 +85,10 @@ async def export_alarms(
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     """Export alarms in JSON or CSV format."""
-    alarms = await list_alarms_for_export(
+    export = await list_alarms_for_export(
         session, _alarm_filters_from_query(query), limit=query.limit
     )
-    return alarm_export_response(alarms, query.format)
+    return alarm_export_response(export, query.format)
 
 
 @router.get("/stats")

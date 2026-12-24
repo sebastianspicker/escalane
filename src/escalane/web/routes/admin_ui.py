@@ -28,7 +28,7 @@ from escalane.web.deps import (
     get_redis,
     is_secure_request,
 )
-from escalane.web.i18n import SUPPORTED_LOCALES, canonical_locale
+from escalane.web.i18n import canonical_locale
 
 router = APIRouter()
 _FAILED_LOGIN_LIMIT = 5
@@ -114,7 +114,6 @@ async def admin_login_page(
         request,
         "admin_login.html",
         locale,
-        persist_locale=lang in SUPPORTED_LOCALES,
         login_action=f"/admin/login?lang={locale}",
         error=None,
     )
@@ -163,26 +162,4 @@ async def admin_logout(
     await destroy_admin_session(get_redis(request), admin_session)
     response = RedirectResponse("/admin/login", status_code=status.HTTP_303_SEE_OTHER)
     response.delete_cookie(SESSION_COOKIE)
-    return response
-
-
-# Refresh the bounded Redis/session-cookie lifetime after an explicit operator action.
-@router.post("/admin/session/extend")
-async def admin_extend_session(
-    request: Request,
-    csrf_token: str | None = Form(default=None),
-    admin_session: str | None = Cookie(default=None),
-    settings: Settings = Depends(get_app_settings),
-) -> RedirectResponse:
-    browser_session = await session_from_request(request, settings, admin_session, extend=True)
-    validate_admin_csrf(browser_session, csrf_token)
-    response = RedirectResponse("/admin", status_code=status.HTTP_303_SEE_OTHER)
-    response.set_cookie(
-        SESSION_COOKIE,
-        browser_session.token,
-        httponly=True,
-        secure=is_secure_request(request, settings),
-        samesite="strict",
-        max_age=SESSION_TTL_SECONDS,
-    )
     return response

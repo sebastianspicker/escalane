@@ -55,6 +55,7 @@ async def _execute_bulk_state_transition(
         changed=outcome.changed,
         unchanged=outcome.unchanged,
         missing=outcome.missing,
+        conflicts=outcome.conflicts,
     )
 
 

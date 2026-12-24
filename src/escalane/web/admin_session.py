@@ -118,7 +118,7 @@ async def require_admin_session(
     if not settings.admin_api_key:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="ADMIN_API_KEY is not configured.",
+            detail="admin_key_missing",
         )
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="login_required")
