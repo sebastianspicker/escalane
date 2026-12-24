@@ -296,7 +296,8 @@ and counts it in `escalane_worker_events_total`.
 A new policy applies to open alarms from the next step on. Steps that are
 already queued keep their time and use the targets that are enabled when they
 run. A step that you remove is skipped. The worker adds a new step to open
-alarms within a minute.
+alarms within a minute. The console shows the times of the new policy, also for
+steps that are already queued with the old delay.
 
 Delivery audit lookups use a logical key scoped to the alarm, channel, and
 target. During acknowledgement recovery, Escalane first
