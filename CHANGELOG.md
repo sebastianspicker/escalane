@@ -114,6 +114,7 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 - Two open tabs of the same acknowledgement link both stay usable, and an
   expired form keeps what was typed.
 - Bulk actions continue after a deleted alarm and report refused ones.
+- Pressing Enter on a checkbox of the worklist no longer acknowledges an alarm.
 - CSV exports cannot start a formula after a separator or a quote.
 - An import that is repeated after a lock conflict keeps its audit record.
 - `make package-check` stops at the first failure and refuses packages without

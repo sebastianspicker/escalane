@@ -79,9 +79,10 @@
 
 <form method="post" action="/admin/alarms/bulk?lang={{ locale }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  {# Enter in a text field or on a checkbox uses the first submit button. A disabled one
-     makes sure that it never acknowledges the selection. #}
-  <button type="submit" disabled hidden></button>
+  {# Enter in a text field or on a checkbox presses the first submit button. Outside a dialog
+     this one does nothing. A disabled one would not help: for a checkbox, Chrome goes on to
+     the next button, and that would acknowledge the selection. #}
+  <button type="submit" formmethod="dialog" formnovalidate hidden></button>
   <div class="table-scroll" role="region" tabindex="0" aria-label="{{ t('worklist') }}">
     <table class="worklist-table" role="table">
       <caption class="visually-hidden">{{ t('worklist') }}</caption>

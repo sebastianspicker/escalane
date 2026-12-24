@@ -25,6 +25,7 @@
   function handleSubmit(event) {
     const form = event.target;
     if (event.defaultPrevented || !(form instanceof HTMLFormElement)) return;
+    if (event.submitter?.formMethod === "dialog") return;
     if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) {
       event.preventDefault();
       return;
