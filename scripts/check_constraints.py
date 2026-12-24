@@ -69,10 +69,13 @@ def _check_python_version_consumers() -> list[str]:
     if pinned_local != PYTHON_PATCH:
         errors.append(f".python-version must be {PYTHON_PATCH}; found {pinned_local}")
 
-    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-    configured_ci = re.findall(r'python-version: "([^"]+)"', workflow)
-    if not configured_ci or set(configured_ci) != {PYTHON_PATCH}:
-        errors.append(f"CI Python versions must all be {PYTHON_PATCH}; found {configured_ci}")
+    for name in ("ci.yml", "security.yml"):
+        workflow = (ROOT / ".github/workflows" / name).read_text()
+        configured_ci = re.findall(r'python-version: "([^"]+)"', workflow)
+        if not configured_ci or set(configured_ci) != {PYTHON_PATCH}:
+            errors.append(
+                f"{name}: Python versions must all be {PYTHON_PATCH}; found {configured_ci}"
+            )
 
     dockerfile = (ROOT / "Dockerfile").read_text()
     configured_images = re.findall(r"^FROM python:([0-9.]+)-slim-trixie@", dockerfile, re.MULTILINE)

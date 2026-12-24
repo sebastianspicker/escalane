@@ -13,9 +13,25 @@ mode, the request must come from an address in `YELK_IP_ALLOWLIST`. Escalane
 accepts a forwarded client address only when the immediate peer belongs to
 `TRUSTED_PROXY_CIDRS`.
 
-Give each device its own token. Escalane uses Redis to enforce the per-device
-limit in `RATE_LIMIT_PER_MINUTE`. Keep admin keys separate from device tokens,
-and never log a trigger URL because it contains the device credential.
+Give each device its own token. A device also needs an active person and an
+active room at an active site; otherwise its presses are refused. Keep admin
+keys separate from device tokens, and never log a trigger URL because it
+contains the device credential.
+
+What the phone gets back:
+
+| Code | Alarm stored? | What to do |
+|---|---|---|
+| 200 | Yes. A second press within 30 seconds returns the open alarm | Nothing |
+| 503 | Yes, but Redis is out of reach. The worker sends the pages as soon as it is back | Restore Redis |
+| 400 | No, the token is missing in the URL | Correct the URL on the phone |
+| 403 | No, the address is not allowed | Check `YELK_IP_ALLOWLIST` and `TRUSTED_PROXY_CIDRS` |
+| 404 | No, the token is unknown, or the device, its person, room or site is inactive or missing | Check the device in the console; the API log names the reason |
+| 429 | No, more new alarms or refused tokens than `RATE_LIMIT_PER_MINUTE` allows | Wait a minute |
+| 500 | No, PostgreSQL did not accept the write for several seconds | Press again; restore PostgreSQL |
+
+Phones usually show every answer except 200 as a failure. A press after the
+alarm was closed raises a new alarm.
 
 ## Delivery providers
 
@@ -55,7 +71,8 @@ sender in `number` and the target in `recipients`. Use the group `id` that
 Zammad and SendXMS URLs cannot contain credentials and must use HTTPS. A Signal
 bridge may use HTTP only on a controlled private network. Escalane signs the
 state callback with HMAC-SHA256 and places the signature in
-`X-Hub-Signature-256`. A generic webhook still needs an exact host allowlist
+`X-Hub-Signature-256`. Callbacks are retried one by one and can arrive out of
+order, so receivers should order them by `occurred_at`, the time of the change. A generic webhook still needs an exact host allowlist
 entry and public-address validation when simulation mode permits HTTP.
 
 Before deployment, test the real credentials, provider field identifiers,
@@ -65,11 +82,18 @@ prove that a live provider accepts or handles requests correctly.
 
 ## Simulation
 
-With `SIMULATION_ENABLED=true`, Escalane replaces live delivery with mocks and
-enables the simulation routes. This mode requires a loopback `BASE_URL` and can
-exercise the application flow. It does not test provider credentials,
-transport, rate limits, idempotency, or actual delivery.
+With `SIMULATION_ENABLED=true`, Escalane replaces Zammad, SendXMS and Signal with
+mocks and enables the simulation routes. This mode requires a loopback
+`BASE_URL` and can exercise the application flow. It does not test provider
+credentials, transport, rate limits, idempotency, or actual delivery.
+
+**Webhooks are not simulated.** Webhook targets and the state callback send real
+requests, with the name, the room and the acknowledgement link, and may use
+HTTP in this mode. Leave `WEBHOOK_ALLOWED_HOSTS` empty and `WEBHOOK_ENABLED` off
+unless you want to test a receiver.
 
 Mock notification records and ticket counters are kept in Redis (newest 500)
-and are shared by the API and worker. The clear action removes them. They
+and are shared by the API and worker. The mocks use the settings of the live
+connectors, and `live_enabled` in each record says whether that channel would
+deliver outside simulation mode. The clear action removes the records. They
 cannot serve as delivery evidence.

@@ -36,7 +36,7 @@ provider delivery is simulated.
 Build and start the stack, then wait for the readiness check to pass:
 
 ```bash
-docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --build --wait
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
@@ -72,8 +72,9 @@ make install
 make dev
 ```
 
-The development target disables Uvicorn access logs because trigger query
-parameters and acknowledgement paths contain bearer credentials.
+The API listens on `http://localhost:8080`, which matches the `BASE_URL` for
+local testing above. The development target disables Uvicorn access logs because
+trigger query parameters and acknowledgement paths contain bearer credentials.
 
 Start the worker in another shell:
 
@@ -94,16 +95,16 @@ variables you will usually set:
 
 | Variable | What it controls |
 |---|---|
-| `DATABASE_URL` | PostgreSQL connection string |
+| `DATABASE_URL` | PostgreSQL connection string; add `?ssl=require` for a server that needs TLS |
 | `REDIS_URL` | Redis connection for ARQ and temporary state |
-| `BASE_URL` | Public origin used to build acknowledgement links |
+| `BASE_URL` | Public origin used to build acknowledgement links; a loopback address is refused as soon as a real channel is configured |
 | `ADMIN_API_KEY` | Credential for the admin API and operator sign-in; at least 32 characters outside simulation |
 | `YELK_IP_ALLOWLIST` | Comma-separated addresses or CIDRs allowed to trigger devices outside simulation; an invalid entry stops startup |
 | `YELK_TOKEN_QUERY_PARAM` | Query parameter name used for device triggers |
-| `RATE_LIMIT_PER_MINUTE` | Per-device trigger limit |
+| `RATE_LIMIT_PER_MINUTE` | New alarms per device and minute, and refused tokens per client address and minute |
 | `TRUSTED_PROXY_CIDRS` | Comma-separated proxy peers allowed to supply forwarded headers; an invalid entry stops startup |
-| `SIMULATION_ENABLED` | Enables mock delivery and simulation routes |
-| `ENABLE_API_DOCS` | Enables OpenAPI and the interactive API documentation |
+| `SIMULATION_ENABLED` | Replaces Zammad, SMS and Signal with mocks and enables the simulation routes; webhooks are still sent |
+| `ENABLE_API_DOCS` | Serves the API description at `/openapi.json` |
 
 [Integrations](INTEGRATIONS.md) lists the provider settings and their validation
 rules. Placeholder credentials are suitable only for local simulation;
@@ -136,17 +137,18 @@ make container-check
 
 Review all three constraint files together. The refresh command resolves the
 current compatibility ranges in temporary environments, so handle its output
-like any other dependency update. `make constraints-check` compares the pins,
+like any other dependency update. `make package-check` fails when an installed
+package has no exact pin. `make constraints-check` compares the pins,
 checks shared runtime and development versions, verifies that the expected
 workflows consume them, and confirms the Python patch version. On a host with
-Docker, `make container-check` also tests Linux installation and runs API and
-worker smoke checks.
+Docker, `make container-check` builds the image from the checkout, starts it, and
+follows one simulated alarm from the trigger to the page.
 
 ## Run service-backed and synthetic checks
 
 `make test-postgres-smoke` needs an explicit `TEST_POSTGRES_URL` and
-`YELK_IP_ALLOWLIST`. It applies migrations and verifies the schema, so point it only at a disposable test database. Follow
-[Operations](OPERATIONS.md) for the full service-backed procedure.
+`YELK_IP_ALLOWLIST`. It applies migrations and verifies the schema, so point it
+only at a disposable test database. It never uses `DATABASE_URL`.
 
 You can run synthetic comparisons without external services:
 

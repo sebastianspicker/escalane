@@ -1,4 +1,4 @@
-"""Measure unchanged serial fan-out with synthetic providers and durable audits.
+"""Measure notification fan-out with synthetic providers and durable audits.
 
 Run the same script and virtual environment with PYTHONPATH pointing to each
 source snapshot. Databases are private temporary SQLite files; no network calls.
@@ -138,8 +138,8 @@ async def measure(target_count: int, delay: float, directory: str) -> dict[str, 
                 samples.append(elapsed)
                 queries.append(count)
     await engine.dispose()
-    if provider.max_active != 1 or provider.deliveries != target_count * 7:
-        raise RuntimeError("Serial fanout invariant failed")
+    if provider.max_active > target_count or provider.deliveries != target_count * 7:
+        raise RuntimeError("Fan-out invariant failed: one delivery per target and run")
     return {
         "targets": target_count,
         "provider_delay_ms": delay * 1000,

@@ -42,11 +42,35 @@ class Candidate:
     index_name: str
     create_sql: str
     query_sql: str
+    # Statements that change :write_rows rows covered by this index.
+    write_sql: tuple[str, ...]
 
     @property
     def drop_sql(self) -> str:
         return f'DROP INDEX IF EXISTS "{self.index_name}"'
 
+
+_WRITE_ALARMS = (
+    "UPDATE alarms SET "
+    "status = CASE WHEN status = 'triggered'::alarm_status "
+    "THEN 'acknowledged'::alarm_status ELSE 'triggered'::alarm_status END, "
+    "severity = CASE WHEN severity = 'P1' THEN 'P2' ELSE 'P1' END, "
+    "created_at = created_at + interval '1 microsecond' "
+    "WHERE id IN (SELECT id FROM alarms ORDER BY id LIMIT :write_rows)",
+)
+_WRITE_OUTBOX = (
+    "INSERT INTO alarm_event_outbox (id, alarm_id, event_type, payload, sequence) "
+    "SELECT md5('write:' || value)::uuid, md5('alarm:' || value)::uuid, "
+    "'alarm.created', '{}'::json, 9 FROM generate_series(1, :write_rows) AS value",
+    "UPDATE alarm_event_outbox SET published_at = now() WHERE id IN ("
+    "SELECT md5('write:' || value)::uuid FROM generate_series(1, :write_rows) AS value)",
+)
+_WRITE_NOTIFICATIONS = (
+    "INSERT INTO alarm_notifications "
+    "(id, alarm_id, channel, target_id, payload, result, logical_delivery_key) "
+    "SELECT md5('write:' || value)::uuid, md5('alarm:' || value)::uuid, 'zammad', NULL, "
+    "'{}'::json, 'ok', 'ack_update:write' FROM generate_series(1, :write_rows) AS value",
+)
 
 CANDIDATES = (
     Candidate(
@@ -60,6 +84,7 @@ CANDIDATES = (
             "SELECT id FROM alarms WHERE deleted_at IS NULL "
             "ORDER BY created_at DESC, id DESC LIMIT 51"
         ),
+        write_sql=_WRITE_ALARMS,
     ),
     Candidate(
         name="status_severity_chronological",
@@ -74,6 +99,7 @@ CANDIDATES = (
             "AND status = 'triggered'::alarm_status AND severity = 'P1' "
             "ORDER BY created_at DESC, id DESC LIMIT 51"
         ),
+        write_sql=_WRITE_ALARMS,
     ),
     Candidate(
         name="pending_global_order",
@@ -96,6 +122,7 @@ CANDIDATES = (
             "ORDER BY candidate.created_at, candidate.sequence, candidate.id "
             "LIMIT 25 FOR UPDATE OF candidate SKIP LOCKED"
         ),
+        write_sql=_WRITE_OUTBOX,
     ),
     Candidate(
         name="terminal_delivery_composite",
@@ -113,6 +140,7 @@ CANDIDATES = (
             "AND logical_delivery_key = 'ack_update:0' "
             "ORDER BY created_at DESC, id DESC LIMIT 1"
         ),
+        write_sql=_WRITE_NOTIFICATIONS,
     ),
 )
 
@@ -210,23 +238,16 @@ async def _explain_samples(connection: AsyncConnection, query_sql: str) -> dict[
     }
 
 
-async def _write_samples(connection: AsyncConnection) -> dict[str, Any]:
+async def _write_samples(
+    connection: AsyncConnection, statements: tuple[str, ...]
+) -> dict[str, Any]:
     samples: list[float] = []
     for sample_index in range(WARMUPS + REPETITIONS):
         savepoint = await connection.begin_nested()
         started = time.perf_counter()
         try:
-            await connection.execute(
-                text(
-                    "UPDATE alarms SET "
-                    "status = CASE WHEN status = 'triggered'::alarm_status "
-                    "THEN 'acknowledged'::alarm_status ELSE 'triggered'::alarm_status END, "
-                    "severity = CASE WHEN severity = 'P1' THEN 'P2' ELSE 'P1' END, "
-                    "created_at = created_at + interval '1 microsecond' "
-                    "WHERE id IN (SELECT id FROM alarms ORDER BY id LIMIT :write_rows)"
-                ),
-                {"write_rows": WRITE_ROWS},
-            )
+            for statement in statements:
+                await connection.execute(text(statement), {"write_rows": WRITE_ROWS})
             elapsed_ms = (time.perf_counter() - started) * 1000
         finally:
             await savepoint.rollback()
@@ -363,12 +384,12 @@ async def _truncate_workload(connection: AsyncConnection) -> None:
 
 async def _benchmark_candidate(connection: AsyncConnection, candidate: Candidate) -> dict[str, Any]:
     before_reads = await _explain_samples(connection, candidate.query_sql)
-    before_writes = await _write_samples(connection)
+    before_writes = await _write_samples(connection, candidate.write_sql)
     await connection.execute(text(candidate.create_sql))
     try:
         await connection.execute(text("ANALYZE alarms, alarm_notifications, alarm_event_outbox"))
         after_reads = await _explain_samples(connection, candidate.query_sql)
-        after_writes = await _write_samples(connection)
+        after_writes = await _write_samples(connection, candidate.write_sql)
     finally:
         await connection.execute(text(candidate.drop_sql))
     return {

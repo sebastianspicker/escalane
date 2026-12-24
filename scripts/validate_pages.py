@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
@@ -11,6 +12,7 @@ REQUIRED_PAGES = {"index.html", "alarm.html", "acknowledge.html", "simulation.ht
 REQUIRED_ASSETS = {"assets/ui.css", "assets/ui.js", "assets/demo.css", "assets/demo.js"}
 FORBIDDEN_ROUTE_PREFIXES = ("/admin", "/a/", "/v1/")
 ALLOWED_EXTERNAL_SCHEMES = ("http", "https")
+_CSS_REFERENCE = re.compile(r"""url\(\s*["']?([^"')]+)["']?\s*\)""")
 SIMULATED_FORM_MARKERS = {"data-demo-note", "data-demo-responder", "data-drawer-note"}
 
 
@@ -61,9 +63,21 @@ class DemoParser(HTMLParser):
 def validate(root: Path) -> list[str]:
     """Return every validation problem found under one built artifact root."""
     root = root.resolve()
-    violations = _missing_artifact_violations(root)
+    violations = _missing_artifact_violations(root) + _style_violations(root)
     for page_name in sorted(REQUIRED_PAGES):
         violations.extend(_page_violations(root, page_name))
+    return violations
+
+
+def _style_violations(root: Path) -> list[str]:
+    """Report every file that a stylesheet imports or loads but the artifact lacks."""
+    violations: list[str] = []
+    for style in sorted((root / "assets").glob("*.css")):
+        for reference in _CSS_REFERENCE.findall(style.read_text(encoding="utf-8")):
+            if urlsplit(reference).scheme:
+                violations.append(f"{style.name}: external or inline resource: {reference[:60]}")
+            elif not (style.parent / urlsplit(reference).path).is_file():
+                violations.append(f"{style.name}: missing file: {reference}")
     return violations
 
 

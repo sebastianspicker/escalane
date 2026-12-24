@@ -48,8 +48,9 @@ query and the durable singleton query against the same synthetic datasets. Its
 "five reads" workload performs five polling reads one after another. It does
 not simulate five operators working concurrently.
 
-`benchmark_delivery.py` sends notifications serially to 1, 5, and 20 synthetic
-targets. The provider waits either 0 or 5 milliseconds. Every run also checks
+`benchmark_delivery.py` sends notifications to 1, 5, and 20 synthetic targets.
+Delivery was serial when these numbers were taken; since then all targets of a
+step are paged at the same time. The provider waits either 0 or 5 milliseconds. Every run also checks
 the delivery records, retry deduplication, SQL query count, and highest number
 of simultaneous deliveries.
 
@@ -107,7 +108,8 @@ disposable PostgreSQL and Redis services:
 - Run the built container smoke test on Linux.
 - Measure concurrent dashboard polling against PostgreSQL and Redis.
 - Measure buffer use, sorting, and write cost for each proposed PostgreSQL index
-  before adding one to a migration.
+  before adding one to a migration. The benchmark writes to the table of each
+  index: alarm updates, new and published outbox rows, or new notifications.
 
 ```bash
 TEST_POSTGRES_URL='<disposable PostgreSQL URL>' \

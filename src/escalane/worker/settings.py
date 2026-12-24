@@ -65,43 +65,37 @@ async def startup(ctx: WorkerContext) -> None:
         )
         ctx["http"] = http
 
+        zammad_config = ZammadConfig(
+            base_url=str(settings.zammad_base_url),
+            api_token=settings.zammad_api_token,
+            group=settings.zammad_group,
+            priority_id_p0=settings.zammad_priority_id_p0,
+            state_id_new=settings.zammad_state_id_new,
+            customer=settings.zammad_customer,
+        )
+        sendxms_config = SendXmsConfig(
+            enabled=settings.sendxms_enabled,
+            base_url=str(settings.sendxms_base_url),
+            api_key=settings.sendxms_api_key,
+            from_name=settings.sendxms_from,
+            send_path=settings.sendxms_send_path,
+        )
+        signal_config = SignalConfig(
+            enabled=settings.signal_enabled,
+            base_url=str(settings.signal_cli_endpoint),
+            target_group_id=settings.signal_target_group_id,
+            sender_number=settings.signal_sender_number,
+            send_path=settings.signal_send_path,
+        )
         if settings.simulation_enabled:
             store = MockNotificationStore(ctx["redis"])
-            ctx["zammad"] = MockZammadClient(store=store)
-            ctx["sendxms"] = MockSendXmsClient(store=store)
-            ctx["signal"] = MockSignalClient(store=store)
+            ctx["zammad"] = MockZammadClient(store=store, config=zammad_config)
+            ctx["sendxms"] = MockSendXmsClient(store=store, config=sendxms_config)
+            ctx["signal"] = MockSignalClient(store=store, config=signal_config)
         else:
-            ctx["zammad"] = ZammadClient(
-                http=http,
-                config=ZammadConfig(
-                    base_url=str(settings.zammad_base_url),
-                    api_token=settings.zammad_api_token,
-                    group=settings.zammad_group,
-                    priority_id_p0=settings.zammad_priority_id_p0,
-                    state_id_new=settings.zammad_state_id_new,
-                    customer=settings.zammad_customer,
-                ),
-            )
-            ctx["sendxms"] = SendXmsClient(
-                http=http,
-                config=SendXmsConfig(
-                    enabled=settings.sendxms_enabled,
-                    base_url=str(settings.sendxms_base_url),
-                    api_key=settings.sendxms_api_key,
-                    from_name=settings.sendxms_from,
-                    send_path=settings.sendxms_send_path,
-                ),
-            )
-            ctx["signal"] = SignalClient(
-                http=http,
-                config=SignalConfig(
-                    enabled=settings.signal_enabled,
-                    base_url=str(settings.signal_cli_endpoint),
-                    target_group_id=settings.signal_target_group_id,
-                    sender_number=settings.signal_sender_number,
-                    send_path=settings.signal_send_path,
-                ),
-            )
+            ctx["zammad"] = ZammadClient(http=http, config=zammad_config)
+            ctx["sendxms"] = SendXmsClient(http=http, config=sendxms_config)
+            ctx["signal"] = SignalClient(http=http, config=signal_config)
         await publish_worker_heartbeat(ctx)
     except Exception:
         await _close_worker_resources(ctx)

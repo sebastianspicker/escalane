@@ -7,6 +7,7 @@ from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
+from sqlalchemy.engine import make_url
 
 from escalane.config.settings import get_settings
 from escalane.persistence import models as _models  # noqa: F401
@@ -30,8 +31,21 @@ def _sync_db_url() -> str:
     }
     for async_prefix, sync_prefix in _DRIVER_MAP.items():
         if url.startswith(async_prefix):
-            return url.replace(async_prefix, sync_prefix, 1)
+            return _with_sslmode(url.replace(async_prefix, sync_prefix, 1))
     return url
+
+
+def _with_sslmode(url: str) -> str:
+    """Rename the TLS option: asyncpg calls it ``ssl``, psycopg calls it ``sslmode``."""
+    parsed = make_url(url)
+    mode = parsed.query.get("ssl")
+    if not isinstance(mode, str):
+        return url
+    return (
+        parsed.difference_update_query(["ssl"])
+        .update_query_dict({"sslmode": mode})
+        .render_as_string(hide_password=False)
+    )
 
 
 def run_migrations_offline() -> None:

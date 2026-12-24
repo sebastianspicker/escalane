@@ -19,8 +19,11 @@ documented deployment artifact and is not published.
    make container-check
    ```
 
+   `make container-check` builds the image from the checkout before it tests it.
+
 5. Run the maintainers' private regression checks locally on the candidate
-   commit and record the result. Public CI runs only the static, package and
+   commit and record the result. Set `TEST_POSTGRES_URL` and `TEST_REDIS_URL` to
+   disposable services, or the checks that need them are skipped. Public CI runs only the static, package and
    container checks above, so this local run is the behavioural gate before a
    tag.
 
@@ -54,18 +57,13 @@ tagging, and make sure the checkout is clean. Create an annotated or signed
 After publication approval, dispatch the Release workflow from `main` with the
 existing annotated tag in its `tag` input. That workflow verifies that the tagged
 commit belongs to `main`, validates the release metadata, runs CI, builds and
-tests the container, pushes it to GHCR, and creates the GitHub prerelease.
+tests the container, pushes it to GHCR, and creates the GitHub prerelease. It
+refuses a tag that already has a GitHub release. Releases started together run
+one after the other.
 
-Deploy and verify the published image by digest:
-
-```bash
-export ESCALANE_IMAGE='ghcr.io/sebastianspicker/escalane@sha256:<digest>'
-docker compose --env-file .env -f deploy/docker-compose.yml pull migration api worker
-docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait postgres redis
-docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps migration
-docker compose --env-file .env -f deploy/docker-compose.yml up -d --no-deps --force-recreate api worker
-curl --fail http://127.0.0.1:8080/readyz
-```
+Deploy and verify the published image by digest. Follow
+[Upgrade an installation](OPERATIONS.md#upgrade-an-installation), which also
+covers the backup and the rollback.
 
 The digest identifies the exact image. Mutable version tags are convenient for
 discovery, but they are not a reliable deployment identity.

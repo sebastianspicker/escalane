@@ -105,7 +105,7 @@ the current page. [Try the feed](https://sebastianspicker.github.io/escalane/sim
 ## What it does
 
 - Accepts Yealink-compatible HTTP triggers with a token for each device, an IP
-  allowlist, rate limits, and idempotency handling for repeated requests.
+  allowlist, rate limits, and one alarm for repeated presses.
 - Lets operators acknowledge, resolve, cancel, annotate, and soft-delete alarms,
   manage configuration, and review the audit history.
 - Records pending events in a transactional outbox. A separate ARQ worker sends
@@ -150,7 +150,7 @@ device token and Signal target from the settings above.
 Start the Compose stack, then check whether it is ready:
 
 ```bash
-docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --build --wait
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
@@ -185,7 +185,7 @@ delivery. See [Setup](docs/SETUP.md) for local processes and configuration.
 
 The API, worker, and migration roles use the same application image and Python
 package. PostgreSQL stores alarm and configuration data. Redis holds jobs, browser
-sessions, idempotency reservations, and rate limits. See
+sessions, and rate limits. See
 [Architecture](docs/ARCHITECTURE.md) for how the packages fit together and how
 an alarm moves through the system.
 
@@ -201,7 +201,8 @@ an alarm moves through the system.
 | Metrics and detailed health | `/metrics`, `/healthz/details` | `X-Admin-Key` |
 | Simulation API | `/v1/simulation` | `X-Admin-Key` and simulation mode |
 
-Set `ENABLE_API_DOCS=true` to expose `/docs`, `/redoc`, and `/openapi.json`.
+Set `ENABLE_API_DOCS=true` to expose the API description at `/openapi.json`. Load
+it into an API client; Escalane does not serve an interactive documentation page.
 
 ## Development
 

@@ -10,7 +10,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U alarm -d alarm"]
+      # Over TCP: while a new database is set up, a temporary server answers on the socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U alarm -d alarm"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -27,14 +28,15 @@ services:
 
   redis:
     image: redis:7
-    # AOF everysec preserves delayed jobs/sessions while bounding fsync overhead.
+    # Every write reaches the disk before Redis answers, so a power failure cannot lose a
+    # page that PostgreSQL already counts as queued. The load is a handful of alarms.
     command:
       [
         "redis-server",
         "--appendonly",
         "yes",
         "--appendfsync",
-        "everysec",
+        "always",
         "--maxmemory",
         "128mb",
         "--maxmemory-policy",
@@ -156,6 +158,12 @@ volumes:
   pgdata:
   redisdata:
 
+# The addresses are fixed because a reverse proxy on the host reaches the API through the
+# gateway: set TRUSTED_PROXY_CIDRS=172.30.57.1/32. See docs/OPERATIONS.md.
 networks:
   backend:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.57.0/24
+          gateway: 172.30.57.1

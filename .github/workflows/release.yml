@@ -10,6 +10,11 @@ on:
 
 permissions: {}
 
+# Releases wait for each other and never cancel one another.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   preflight:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
@@ -120,6 +125,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Building a tag again gives a different image. A run that failed half way can still be
+      # repeated, because the GitHub release is created last.
+      - name: Refuse to replace a published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if answer="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" 2>&1)"; then
+            echo "Release ${RELEASE_TAG} is already published. Create a new version instead." >&2
+            exit 1
+          elif [[ "${answer}" != *"release not found"* ]]; then
+            echo "Cannot tell whether ${RELEASE_TAG} is published: ${answer}" >&2
+            exit 1
+          fi
 
       - name: Push the tested image and record its digest
         id: publish

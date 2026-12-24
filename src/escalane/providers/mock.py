@@ -2,6 +2,8 @@
 
 This module provides mock implementations of the external service connectors
 that store all sent notifications for later retrieval and demonstration purposes.
+They use the settings of the live connectors, and ``live_enabled`` in each record
+says whether the channel would deliver outside simulation mode.
 """
 
 from __future__ import annotations
@@ -12,6 +14,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from escalane.providers.sendxms import SendXmsConfig
+from escalane.providers.signal import SignalConfig
 from escalane.providers.zammad import ZammadConfig
 
 logger = logging.getLogger("escalane")
@@ -140,11 +144,11 @@ class MockZammadClient:
     all ticket operations instead of making real API calls.
     """
 
-    def __init__(self, *args: Any, store: MockNotificationStore, **kwargs: Any) -> None:
-        """Initialize the mock Zammad client."""
+    def __init__(self, *, store: MockNotificationStore, config: ZammadConfig | None = None) -> None:
+        """Initialize the mock Zammad client with the settings of the live one."""
         self._store = store
         self._enabled = True
-        self._config = ZammadConfig(enabled=True, base_url="http://mock-zammad")
+        self._config = config or ZammadConfig()
 
     @property
     def config(self) -> ZammadConfig:
@@ -170,8 +174,8 @@ class MockZammadClient:
             payload={
                 "action": "create_ticket",
                 "ticket_id": ticket_id,
-                "title": payload.get("title"),
-                "group": payload.get("group"),
+                "live_enabled": bool(self._config.api_token),
+                **payload,
             },
             result="ok",
         )
@@ -237,10 +241,13 @@ class MockSendXmsClient:
     all SMS operations instead of making real API calls.
     """
 
-    def __init__(self, *args: Any, store: MockNotificationStore, **kwargs: Any) -> None:
-        """Initialize the mock SMS client."""
+    def __init__(
+        self, *, store: MockNotificationStore, config: SendXmsConfig | None = None
+    ) -> None:
+        """Initialize the mock SMS client with the settings of the live one."""
         self._store = store
         self._enabled = True
+        self._config = config or SendXmsConfig()
 
     def enabled(self) -> bool:
         """Always return True in simulation mode."""
@@ -258,8 +265,9 @@ class MockSendXmsClient:
             payload={
                 "action": "send_sms",
                 "to": to,
-                "from": "Alarm",
+                "from": self._config.from_name,
                 "message": message,
+                "live_enabled": self._config.enabled and bool(self._config.api_key),
             },
             result="ok",
         )
@@ -273,10 +281,11 @@ class MockSignalClient:
     all Signal message operations instead of making real API calls.
     """
 
-    def __init__(self, *args: Any, store: MockNotificationStore, **kwargs: Any) -> None:
-        """Initialize the mock Signal client."""
+    def __init__(self, *, store: MockNotificationStore, config: SignalConfig | None = None) -> None:
+        """Initialize the mock Signal client with the settings of the live one."""
         self._store = store
         self._enabled = True
+        self._config = config or SignalConfig()
 
     def enabled(self) -> bool:
         """Always return True in simulation mode."""
@@ -289,12 +298,14 @@ class MockSignalClient:
             message: Message content
             group_id: Target group ID
         """
+        group_id = group_id or self._config.target_group_id
         await self._store.add(
             channel="signal",
             payload={
                 "action": "send_group_message",
                 "group_id": group_id,
                 "message": message,
+                "live_enabled": self._config.enabled,
             },
             result="ok",
         )

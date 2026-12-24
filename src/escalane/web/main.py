@@ -92,6 +92,11 @@ def _lifespan(
             logger.info("notification_channels", extra={"channels": channels})
         else:
             logger.warning("no_notification_channel_configured")
+        if resolved_settings.base_url.startswith("https://") and not (
+            resolved_settings.trusted_proxy_cidrs.strip()
+        ):
+            # Escalane itself speaks HTTP, so an HTTPS address means a proxy in front of it.
+            logger.warning("https_base_url_without_trusted_proxy")
 
         engine: AsyncEngine | None = None
         redis: Any | None = None

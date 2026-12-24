@@ -34,7 +34,7 @@ cleanup() {
     docker logs "$redis_container" 2>/dev/null || true
   fi
 
-  docker rm --force \
+  docker rm --force --volumes \
     "$api_container" \
     "$worker_container" \
     "$postgres_container" \
@@ -64,7 +64,7 @@ docker run --detach \
   "$redis_image" \
   redis-server \
   --appendonly yes \
-  --appendfsync everysec \
+  --appendfsync always \
   --maxmemory 128mb \
   --maxmemory-policy noeviction \
   >/dev/null
@@ -72,7 +72,7 @@ docker run --detach \
 postgres_ready=false
 # Bound readiness waits so infrastructure failures terminate deterministically.
 for _attempt in $(seq 1 30); do
-  if docker exec "$postgres_container" pg_isready -U alarm -d alarm >/dev/null; then
+  if docker exec "$postgres_container" pg_isready -h 127.0.0.1 -U alarm -d alarm >/dev/null; then
     postgres_ready=true
     break
   fi
@@ -97,6 +97,7 @@ if [[ "$redis_ready" != true ]]; then
 fi
 
 docker run --rm \
+  --read-only --tmpfs /tmp \
   --network "$network" \
   --env DATABASE_URL="$database_url" \
   --env REDIS_URL="redis://${redis_container}:6379/0" \
@@ -110,6 +111,7 @@ docker run --rm \
 # Redis consumption, database access, task registration, and completion.
 docker run --detach \
   --name "$worker_container" \
+  --read-only --tmpfs /tmp \
   --network "$network" \
   --env DATABASE_URL="$database_url" \
   --env REDIS_URL="redis://${redis_container}:6379/0" \
@@ -158,6 +160,7 @@ fi
 # Run the same image after migration and bind an ephemeral loopback port for probing.
 docker run --detach \
   --name "$api_container" \
+  --read-only --tmpfs /tmp \
   --network "$network" \
   --publish "127.0.0.1::8080" \
   --env DATABASE_URL="$database_url" \
@@ -182,6 +185,55 @@ for _attempt in $(seq 1 30); do
 done
 if [[ "$api_ready" != true ]]; then
   echo "The migrated application image did not become ready." >&2
+  exit 1
+fi
+
+# One press has to become one page: seed a device, trigger it from inside the container
+# (the only allowed address), and wait for the delivery record of the simulated worker.
+docker exec --interactive "$api_container" python - <<'PY'
+import json
+import os
+import urllib.request
+
+BASE = "http://127.0.0.1:8080"
+TOKEN = "container-smoke-device-token-0123456789"
+SEED = {
+    "sites": [{"id": "smoke", "name": "Smoke"}],
+    "rooms": [{"id": "smoke", "site_id": "smoke", "label": "Smoke"}],
+    "persons": [{"id": "smoke", "display_name": "Smoke"}],
+    "devices": [{"id": "smoke", "device_token": TOKEN, "person_id": "smoke", "room_id": "smoke"}],
+    "escalation_policy": {"id": "default", "name": "Default"},
+    "escalation_targets": [
+        {"id": "smoke", "label": "Smoke", "channel": "sms", "address": "+491500000001"}
+    ],
+    "escalation_steps": [
+        {"policy_id": "default", "step_no": 0, "after_seconds": 0, "target_ids": ["smoke"]}
+    ],
+}
+seed = urllib.request.Request(
+    f"{BASE}/v1/admin/seed",
+    data=json.dumps(SEED).encode(),
+    headers={"Content-Type": "application/json", "X-Admin-Key": os.environ["ADMIN_API_KEY"]},
+)
+with urllib.request.urlopen(seed, timeout=10):
+    pass
+with urllib.request.urlopen(f"{BASE}/v1/yealink/alarm?token={TOKEN}", timeout=10) as answer:
+    print("Alarm stored:", json.load(answer)["alarm_id"])
+PY
+
+paged=false
+for _attempt in $(seq 1 30); do
+  delivered="$(docker exec "$postgres_container" psql -h 127.0.0.1 -U alarm -d alarm -At -c \
+    "SELECT count(*) FROM alarm_notifications WHERE channel = 'sms' AND result = 'ok'" \
+    2>/dev/null || true)"
+  if [[ "$delivered" == 1 ]]; then
+    paged=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$paged" != true ]]; then
+  echo "The worker did not page the target of the smoke alarm." >&2
   exit 1
 fi
 

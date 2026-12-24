@@ -22,8 +22,8 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory build/pages
 ```
 
 Open `http://127.0.0.1:8000/`. The routes are `/`, `/alarm.html`,
-`/acknowledge.html`, `/simulation.html`, and `/tour.html`. Serve `build/pages/` rather than this source directory; the built copy
-includes the application assets.
+`/acknowledge.html`, `/simulation.html`, and `/tour.html`. Serve `build/pages/`
+rather than this source directory; the built copy includes the application assets.
 
 ## Screenshot tour
 
@@ -44,5 +44,5 @@ an alarm that does not exist, using the drawer actions, and closing the drawer
 with Escape. Submit the responder form and clear the simulation feed.
 Inspect screenshots for clipping, overlap, and accidental personal data.
 
-The Pages workflow builds and deploys changes pushed to `main`; local builds
-and screenshots do not publish the site.
+The site is published only when a maintainer starts the Pages workflow by hand on
+`main`. Pushes, local builds and screenshots do not publish it.

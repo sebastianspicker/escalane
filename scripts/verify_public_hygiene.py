@@ -159,9 +159,14 @@ PRIVATE_TEXT_MARKERS = (
     b"-----BEGIN " + b"PRIVATE KEY-----",
     b"-----BEGIN OPENSSH " + b"PRIVATE KEY-----",
     b"-----BEGIN RSA " + b"PRIVATE KEY-----",
+    b"-----BEGIN EC " + b"PRIVATE KEY-----",
+    b"-----BEGIN DSA " + b"PRIVATE KEY-----",
+    b"-----BEGIN ENCRYPTED " + b"PRIVATE KEY-----",
     b"/" + b"Users/",
     b"C:" + b"\\Users\\",
 )
+# Not part of a longer path or of a web address.
+LINUX_HOME_PATH = re.compile(rb"(?<![\w./:-])/" + rb"home/[a-z_][a-z0-9_-]*/")
 PRIVATE_TOKEN_PATTERNS = (
     re.compile(rb"gh[pousr]_[A-Za-z0-9]{36,255}"),
     re.compile(rb"github_pat_[A-Za-z0-9_]{80,255}"),
@@ -301,6 +306,8 @@ def _text_content_reason(data: bytes, relative_path: str) -> str | None:
     """Return the first private marker found in text-like candidate content."""
     if any(marker in data for marker in PRIVATE_TEXT_MARKERS):
         return "private key material or absolute user-home path"
+    if LINUX_HOME_PATH.search(data):
+        return "absolute user-home path"
     if any(pattern.search(data) for pattern in PRIVATE_TOKEN_PATTERNS):
         return "credential-like token material"
     if any(marker in data.lower() for marker in AGENT_TEXT_MARKERS):

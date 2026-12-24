@@ -42,7 +42,7 @@ Use these checks when the corresponding part of the project changes:
 | `make constraints-check` | Python dependency declarations, exact pins, or toolchain versions |
 | `make audit` | Dependency or security-sensitive changes |
 | `make architecture-check` | Internal import boundaries |
-| `make container-check` | Docker, migration, startup, or readiness changes |
+| `make container-check` | Docker, migration, startup, readiness, or paging changes; builds the image first |
 | `make release-check RELEASE_TAG=v<version>` | Release metadata |
 
 Before submitting a change that affects several parts of the project, run

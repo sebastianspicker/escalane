@@ -27,7 +27,10 @@ jobs:
       - name: Build static demo
         run: python scripts/build_pages.py
       - name: Validate static demo
-        run: python scripts/validate_pages.py build/pages
+        run: |
+          python scripts/validate_pages.py build/pages
+          node --check build/pages/assets/ui.js
+          node --check build/pages/assets/demo.js
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
           path: build/pages

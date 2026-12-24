@@ -65,9 +65,9 @@ Where in the code:
 | `telemetry/` | Holds the process-local metrics registry and Prometheus rendering, and instruments database connection pools |
 | `persistence/` | Defines the SQLAlchemy schema (including the persisted `AlarmStatus`), engines, and sessions |
 | `security/` | Validates device source IPs, outbound URLs, and webhook host allowlists |
-| `runtime/` | Provides atomic Redis primitives and rate-limit keys |
+| `runtime/` | Provides an atomic Redis counter and rate-limit keys |
 | `providers/` | Transports requests to Zammad, SendXMS, Signal, and pinned webhook addresses, plus the simulation mocks |
-| `alarms/` | Owns triggers and idempotency, lifecycle transitions, notes, bulk changes, the ordered outbox and its event types, alarm queries and exports, worklist counts, and history |
+| `alarms/` | Owns triggers and their deduplication, lifecycle transitions, notes, bulk changes, the ordered outbox and its event types, alarm queries and exports, worklist counts, and history |
 | `configuration/` | Owns master data, device upserts, escalation policy, seed import, and redacted administrative audit records |
 | `notifications/` | Owns escalation targets, payloads, delivery workflows, the shared webhook address resolution, audit records, retry classification, and recovery |
 | `operations/` | Provides readiness probes, metrics aggregates, and worker heartbeat snapshots |
@@ -105,13 +105,14 @@ unknown namespaces, and dependency cycles.
 | `web` | `alarms`, `config`, `configuration`, `operations`, `persistence`, `providers`, `runtime`, `security`, `telemetry` |
 | `worker` | `alarms`, `config`, `notifications`, `operations`, `persistence`, `providers`, `security`, `telemetry` |
 
-The checker does not restrict imports within the same package. `web` and
+The checker does not restrict imports within the same package, except for
+underscore-prefixed names. `web` and
 `worker` are the two inbound adapters, so feature packages must not import
 either one. The checker also enforces three adapter rules:
 
 - Only `web` may import FastAPI or Starlette.
 - `web` and `worker` modules may hold an `AsyncSession` (a parameter annotated
-  `AsyncSession` or named `session`), but they may not import SQLAlchemy beyond
+  `AsyncSession`, named `session`, or opened from a session maker), but they may not import SQLAlchemy beyond
   `sqlalchemy.ext.asyncio` (the worker also imports `sqlalchemy.exc` to classify
   retryable errors) or call session data methods such as `execute`, `add`, or
   `commit`. Queries and transactions belong to feature functions.
@@ -142,7 +143,7 @@ sequenceDiagram
     participant prov as Providers
 
     dev->>api: GET /v1/yealink/alarm?token=…
-    api->>redis: Check idempotency, rate limit, reserve alarm ID
+    api->>pg: Lock device row, look for an open alarm of the last 30 s
     api->>pg: INSERT alarm + 2 outbox rows, COMMIT
     api->>redis: enqueue_job process_alarm_event
     api->>pg: Set outbox published_at
@@ -150,7 +151,7 @@ sequenceDiagram
     redis-)worker: alarm.created job
     worker->>pg: Load alarm and escalation schedule
     worker->>redis: Defer one escalate job per step
-    worker->>prov: Zammad ticket, step-0 SMS/Signal/webhook
+    worker->>prov: Step-0 SMS/Signal/webhook, then Zammad ticket and email
     worker->>pg: INSERT alarm_notifications
     loop Each escalation step that comes due
         redis-)worker: escalate(alarm_id, step_no)
@@ -159,12 +160,15 @@ sequenceDiagram
 ```
 
 The route (1) checks the source IP and token, then `TriggerService` does the
-rest. A repeated trigger from the same device token within 30 seconds returns
-the existing alarm instead of creating a second one (2). The alarm and its `alarm.created` and
-`alarm.state_changed` outbox rows commit in one transaction (3), so an alarm
-never exists without its events. If enqueueing (4) fails, the device gets a 503
-but the alarm is already stored, and the worker's recovery job publishes the
-pending rows later. Escalation jobs are queued (9) before any provider call, and
+rest. The row lock (2) lets one press per device through at a time, so a repeated
+trigger within 30 seconds returns the open alarm instead of creating a second
+one. A press after the alarm was closed creates a new one. The alarm and its
+`alarm.created` and `alarm.state_changed` outbox rows commit in one transaction
+(3), so an alarm never exists without its events. Redis only counts for the rate
+limits up to this point, and an outage skips the counting: a press is stored
+without Redis. If enqueueing (4) fails, the device gets a 503 but the alarm is
+already stored, and the worker's recovery job publishes the pending rows later.
+Escalation jobs are queued (9) before any provider call, and
 each `escalate` job only pages if the alarm is still `triggered`.
 
 Where in the code:
@@ -172,7 +176,7 @@ Where in the code:
 - [web/routes/yealink.py](../src/escalane/web/routes/yealink.py):
   `yealink_alarm()`, source IP and token checks
 - [alarms/triggers.py](../src/escalane/alarms/triggers.py):
-  `TriggerService.process_trigger()` and `create_alarm()`
+  `TriggerService.process_trigger()`
 - [alarms/outbox.py](../src/escalane/alarms/outbox.py):
   `dispatch_pending_alarm_events()` and the stable ARQ job IDs
 - [worker/tasks.py](../src/escalane/worker/tasks.py): `process_alarm_event()`,
@@ -252,7 +256,10 @@ outbox rows in the same PostgreSQL transaction. It publishes each alarm's events
 in order. Once ARQ accepts an event, Escalane marks the corresponding outbox row
 as published. If enqueueing fails, the row stays in PostgreSQL for the worker to
 recover at startup or during its once-per-minute
-`recover_incomplete_alarm_events` cron job.
+`recover_incomplete_alarm_events` cron job. The same job compares each open alarm
+of the last 24 hours with the policy and its delivery records, and queues every
+page that is due but missing. A lost queue or a used-up retry therefore delays a
+page but does not lose it.
 
 The worker reloads the stored state before it acts. Initial notifications and
 escalations may be retried, which makes calls to providers at least once rather
@@ -265,7 +272,7 @@ can still receive the same request more than once.
 | Store | What it stores | What happens during recovery |
 |---|---|---|
 | PostgreSQL | Master data, escalation policy and targets, alarms, notes, administrative audit, notification audit, and the ordered lifecycle-event outbox | This is the durable source of truth. Back up and restore it consistently. |
-| Redis | ARQ jobs, delayed work, browser sessions, CSRF/session data, trigger reservations, idempotency state, rate limits, and simulation notification records (newest 500) with the mock ticket counter | This data coordinates current work. A restart invalidates sessions and requires a tested queue recovery procedure. |
+| Redis | ARQ jobs, delayed work, browser sessions, CSRF/session data, rate limits, and simulation notification records (newest 500) with the mock ticket counter | This data coordinates current work. It survives a restart because Redis writes it to disk. If it is lost, operators sign in again and the worker rebuilds missing pages from PostgreSQL. |
 
 If Redis restarts or ARQ retries a job, PostgreSQL remains the source of truth.
 Simulation records exist only for the demonstration flow and cannot establish
@@ -310,8 +317,8 @@ Where in the code:
 | Endpoint | Access control |
 |---|---|
 | `/healthz`, `/readyz` | Public liveness and dependency/schema readiness |
-| `/v1/yealink/alarm` | Per-device token, Redis-backed limit, and source allowlist outside simulation |
-| `/a/{ack_token}` | Bearer capability; responses are marked no-store; 10 requests per minute per link and client address, 120 per minute per address |
+| `/v1/yealink/alarm` | Per-device token, Redis-backed limits, and source allowlist outside simulation |
+| `/a/{ack_token}` | Bearer capability; responses are marked no-store; per client address and minute 10 requests per link, 10 for unknown links, and 120 in total |
 | `/v1/alarms`, `/v1/admin`, `/metrics`, `/healthz/details` | Static `X-Admin-Key` comparison |
 | `/admin/*` | Admin-key login exchanged for a one-hour Redis session; mutating forms require CSRF |
 | `/v1/simulation/*` | Admin key and simulation mode; routes return 404 when simulation is disabled |

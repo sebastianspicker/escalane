@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -84,6 +85,8 @@ class Person(VersionedResourceMixin, Base):
 
 class Device(VersionedResourceMixin, Base):
     __tablename__ = "devices"
+    # Migration 0001 created it next to the unique constraint on the same column.
+    __table_args__ = (Index("idx_devices_token", "device_token"),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
     vendor: Mapped[str] = mapped_column(
@@ -171,6 +174,7 @@ class Alarm(Base):
     """
 
     __tablename__ = "alarms"
+    __table_args__ = (Index("idx_alarms_created_at", "created_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     status: Mapped[AlarmStatus] = mapped_column(
@@ -187,7 +191,7 @@ class Alarm(Base):
     source: Mapped[str] = mapped_column(String, nullable=False)
     event: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
     person_id: Mapped[str | None] = mapped_column(ForeignKey("persons.id"), nullable=True)
@@ -233,6 +237,16 @@ class AlarmEventOutbox(AlarmRecordMixin, Base):
     """Durable lifecycle event awaiting publication to the worker queue."""
 
     __tablename__ = "alarm_event_outbox"
+    __table_args__ = (
+        Index(
+            "ix_alarm_event_outbox_pending_order",
+            "alarm_id",
+            "published_at",
+            "created_at",
+            "sequence",
+            "id",
+        ),
+    )
 
     event_type: Mapped[str] = mapped_column(String, nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(

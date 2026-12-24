@@ -12,6 +12,14 @@ Build and start all services:
 docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
 ```
 
+Add `--wait` when a script continues right after this command. Compose then
+returns once the API and the worker are healthy.
+
+This command builds and runs the local checkout. If you deploy a published
+image, use the commands in [Upgrade an installation](#upgrade-an-installation)
+instead, and keep `ESCALANE_IMAGE` in `.env`. Without it, Compose falls back to
+the local tag `escalane:local`.
+
 Check their status and review logs from the migration, API, and worker:
 
 ```bash
@@ -42,6 +50,15 @@ curl --fail http://127.0.0.1:8080/healthz
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
+Both can be green while nobody is paged, because they do not check the worker.
+Watch the worker as well:
+
+- `docker compose ... ps` shows the worker as unhealthy when it stops reporting.
+  Docker does not restart an unhealthy container by itself.
+- `/healthz/details` answers 503 and names the worker when it is missing.
+- The metric `escalane_worker_up` is 0 when the worker is missing, and
+  `escalane_queue_overdue_age_seconds` grows while due work waits. Alert on both.
+
 The detailed health endpoint and metrics require `X-Admin-Key`. Their output
 contains operational details, so give access only to trusted systems and
 operators.
@@ -49,9 +66,10 @@ operators.
 ## Understand stored state and delivery
 
 PostgreSQL is the durable record for alarms, configuration, audit entries, and
-the ordered outbox. Redis stores ARQ jobs, browser sessions, idempotency state,
-and rate limits. Back up PostgreSQL as the recovery record. Restore Redis only
-with a procedure you have tested for a consistent deployment state.
+the ordered outbox. Redis stores ARQ jobs, browser sessions, and rate limits.
+Back up PostgreSQL. Redis needs no backup: if its data is lost, operators sign
+in again, and the worker rebuilds the missing pages of open alarms from
+PostgreSQL.
 
 Escalane commits an alarm event and its outbox row before it submits the ARQ
 job. The worker then calls the provider and records the delivery result. Watch
@@ -60,51 +78,138 @@ and rejected writes, exhausted database connections, and readiness failures.
 Providers can receive the same delivery more than once because delivery is at
 least once.
 
-## Back up and restore PostgreSQL
+## Back up PostgreSQL
 
-Create a custom-format backup:
+Write each backup to a new file and give it its final name only after it has
+been checked. A failed run then never replaces a good backup:
 
 ```bash
+backup="escalane-$(date +%Y%m%dT%H%M%S).dump"
 docker compose --env-file .env -f deploy/docker-compose.yml exec -T postgres \
-  pg_dump -U alarm -d alarm -Fc > escalane.dump
+  pg_dump -U alarm -d alarm -Fc > "$backup.partial" \
+  && docker compose --env-file .env -f deploy/docker-compose.yml exec -T postgres \
+  pg_restore --list < "$backup.partial" > /dev/null \
+  && mv "$backup.partial" "$backup" && echo "Saved $backup"
 ```
 
-Before restoring, stop application writes and verify the target database. Then
-run:
+Copy the file to another machine. Test a restore in a separate environment
+before you depend on it.
+
+## Restore PostgreSQL
+
+A restore replaces the whole database. Presses that arrive in the meantime are
+refused, so use a maintenance window and make sure that alarms reach people in
+another way.
+
+The commands create the database anew. Restoring over an existing one leaves
+objects from newer versions behind, and the next upgrade then fails.
 
 ```bash
+docker compose --env-file .env -f deploy/docker-compose.yml stop api worker
 docker compose --env-file .env -f deploy/docker-compose.yml exec -T postgres \
-  pg_restore -U alarm -d alarm --clean --if-exists < escalane.dump
-```
-
-`pg_restore --clean` removes existing database objects before recreating them.
-Test the entire backup and restore procedure in a separate environment before
-depending on it for recovery.
-
-## Upgrade an installation
-
-Use the same immutable image digest for the migration, API, and worker:
-
-```bash
-export ESCALANE_IMAGE='ghcr.io/sebastianspicker/escalane@sha256:<digest>'
-docker compose --env-file .env -f deploy/docker-compose.yml pull migration api worker
-docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait postgres redis
+  dropdb -U alarm --maintenance-db=postgres --force alarm
+docker compose --env-file .env -f deploy/docker-compose.yml exec -T postgres \
+  createdb -U alarm --maintenance-db=postgres alarm
+docker compose --env-file .env -f deploy/docker-compose.yml exec -T postgres \
+  pg_restore -U alarm -d alarm --single-transaction --exit-on-error < escalane-<time>.dump
 docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps migration
-docker compose --env-file .env -f deploy/docker-compose.yml up -d --no-deps --force-recreate api worker
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps api worker
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
-If the migration fails, leave the existing API and worker in place. Before
-rolling back an application image, confirm that the older image can use the
-current database schema.
+`dropdb` deletes the current data. If you may still need it, take a backup
+first. After the restore, look at the worklist: alarms from the backup that are
+still open and younger than 24 hours are paged again within a few minutes.
+
+## Upgrade an installation
+
+1. Take a backup as shown above. A rollback needs it.
+2. Put the image digest into `.env`, so that every later command uses the same
+   image:
+
+   ```text
+   ESCALANE_IMAGE=ghcr.io/sebastianspicker/escalane@sha256:<digest>
+   ```
+
+3. Migrate, then replace the API and the worker:
+
+   ```bash
+   docker compose --env-file .env -f deploy/docker-compose.yml pull migration api worker
+   docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait postgres redis
+   docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps migration
+   docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps --force-recreate api worker
+   curl --fail http://127.0.0.1:8080/readyz
+   ```
+
+If the migration fails, leave the existing API and worker in place.
+
+The Compose network has fixed addresses since version 0.4.0. When you upgrade
+an older installation, run the `down` command from the first section once
+before step 3, without `--volumes`. Compose cannot change the addresses of a
+network that is in use.
+
+## Roll back an upgrade
+
+An older image does not know newer migrations, so the current image has to undo
+them first. If the release added no migration, skip the `downgrade` line.
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml stop api worker
+docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps migration alembic downgrade <old-revision>
+```
+
+Then set `ESCALANE_IMAGE` in `.env` to the previous digest and start it without
+the migration service:
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait --no-deps --force-recreate api worker
+curl --fail http://127.0.0.1:8080/readyz
+```
+
+If a downgrade is not possible, restore the backup from before the upgrade with
+the previous image in `.env`.
 
 ## Put Escalane behind a reverse proxy
 
 Keep the Compose port bound to loopback and terminate TLS at a separately
 managed reverse proxy. Set `BASE_URL` to the HTTPS origin that users can reach.
-Set `TRUSTED_PROXY_CIDRS` only to the immediate proxy peers whose forwarded
-headers Escalane should trust. Keep acknowledgement URLs and trigger tokens out
-of logs.
+
+The proxy has to set two headers and overwrite whatever the client sent:
+
+| Header | Value |
+|---|---|
+| `X-Forwarded-For` | Address of the client |
+| `X-Forwarded-Proto` | `https` |
+
+For nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    access_log off;  # paths and queries contain tokens
+}
+```
+
+Escalane reads these headers only from the addresses in `TRUSTED_PROXY_CIDRS`.
+A proxy on the Docker host does not appear as `127.0.0.1` inside the container
+but as the gateway of the Compose network, which has a fixed address:
+
+```text
+TRUSTED_PROXY_CIDRS=172.30.57.1/32
+```
+
+Check it with one press. If the address is wrong, every device gets 403, and
+the API logs `forwarded_header_from_untrusted_peer` with the address to use and
+`ip_not_allowed` with the address it saw. Do not add the gateway to
+`YELK_IP_ALLOWLIST` instead: that would admit every client of the proxy.
+
+If `172.30.57.0/24` is already in use in your network, change the subnet and the
+gateway in `deploy/docker-compose.yml` together with `TRUSTED_PROXY_CIDRS`.
+
+Keep acknowledgement URLs and trigger tokens out of logs.
 
 See [Security](../SECURITY.md) for the rest of the deployment controls.
 
@@ -130,15 +235,29 @@ again; its delivery records stop a repeat send unless the earlier provider
 result was unclear.
 
 The worker retries a failed delivery up to 12 times over about six minutes.
-The waits double from 1 second up to 60 seconds. After the last try the step
-is recorded as failed and is not sent again. Initial notifications and
-escalation steps are sent only while the alarm is still triggered; the Zammad
-ticket is created either way.
+The waits double from 1 second up to 60 seconds. After the last try the
+activity of the alarm shows that the step gave up. While the alarm is open and
+younger than 24 hours, the worker tries again later: first after ten minutes,
+then at growing intervals. The same recovery finds pages that were lost with
+the queue. Initial notifications and escalation steps are sent only while the
+alarm is still triggered; the Zammad ticket is created either way.
 
-Notification delivery is serial and at least once. A permanent provider
-rejection is recorded as `permanent_error`, which prevents a retry for another
-target from repeating the rejected delivery. This behavior covers initial
-tickets, acknowledgement notes, state webhooks, and target notifications.
+All targets of a step are paged at the same time. SMS, Signal and webhook
+targets come first, then the Zammad ticket, then email, which needs the ticket.
+A slow or failing target does not delay the others. Delivery is at least once:
+if the database cannot record a page that was sent, it is sent again.
+
+A clear refusal by a provider, such as HTTP 401 or 404, is recorded as
+`permanent_error` and not repeated. Anything unforeseen counts as temporary.
+When a step has reached nobody, the worker logs `escalation_step_reached_nobody`
+and counts it in `escalane_worker_events_total`.
+
+## Change the policy while alarms are open
+
+A new policy applies to open alarms from the next step on. Steps that are
+already queued keep their time and use the targets that are enabled when they
+run. A step that you remove is skipped. The worker adds a new step to open
+alarms within a minute.
 
 Delivery audit lookups use a logical key scoped to the alarm, channel, and
 target. A successful Zammad ticket creation remains identifiable even if the
@@ -195,8 +314,9 @@ API process that exposes them.
 Every 15 seconds, the most recently reporting worker stores a bounded snapshot
 in Redis with a 45-second expiry. Its histogram names start with `worker_`.
 These values describe one worker, not the combined total for a worker fleet.
-Escalane omits an expired or unavailable worker snapshot. A missing heartbeat
-does not mean the backlog is zero or the worker is healthy.
+Escalane omits an expired or unavailable worker snapshot. The API itself reports
+`escalane_worker_up` and `escalane_queue_overdue_age_seconds`, so these two are
+also present when the worker is gone.
 
 `escalane_outbox_pending` and `escalane_outbox_oldest_age_seconds` report the
 current durable backlog. `escalane_worker_overdue_queue_age_seconds` ignores
@@ -228,10 +348,16 @@ compatibility does not prove that an old image is safe to deploy, because
 readiness checks require a specific Alembic head.
 
 Do not downgrade the schema while new processes are running. A downgrade
-removes the logical keys and dashboard revision state, preserves audit
-payloads, and requires the older application image. A later upgrade creates a
-new revision epoch. Keep a consistent backup and test the chosen image and
-schema together before allowing writes again.
+removes the logical keys and dashboard revision state and preserves audit
+payloads. Run it from the image that contains `0008`, because an older image
+does not know that revision:
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps migration alembic downgrade 0007
+```
+
+[Roll back an upgrade](#roll-back-an-upgrade) shows the steps around it. A later
+upgrade creates a new revision epoch.
 
 ## Troubleshoot common failures
 
@@ -241,5 +367,17 @@ containers can reach.
 
 For a delivery failure, review the worker log and delivery audit. Confirm that
 the provider is enabled, its credentials are available, and the destination
-passes validation. Restarting Redis invalidates browser sessions, so operators
-will need to sign in again.
+passes validation.
+
+If a press gets an error, look for these events in the API log:
+
+| Event | Meaning |
+|---|---|
+| `ip_not_allowed` | The address is not in `YELK_IP_ALLOWLIST`; see the section on reverse proxies |
+| `trigger_device_rejected` | The token is unknown |
+| `trigger_device_inactive` | The device is deactivated |
+| `trigger_device_incomplete` | The device has no active person, room or site; `problems` names it |
+| `alarm_create_failed` | PostgreSQL refused the write; the press was tried again for several seconds |
+
+Browser sessions survive a restart of Redis. To sign everybody out, change
+`ADMIN_API_KEY` and restart the API.

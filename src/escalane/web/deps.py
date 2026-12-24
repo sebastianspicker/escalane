@@ -170,9 +170,21 @@ def get_client_ip(request: Request, settings: Settings | None = None) -> str | N
     peer_ip = str(peer)
     trusted_proxy_cidrs = settings.trusted_proxy_cidrs if settings else ""
     forwarded = _header_values(request, "x-forwarded-for")
-    if forwarded and _is_trusted_proxy(peer_ip, trusted_proxy_cidrs):
+    if not forwarded:
+        return peer_ip
+    if _is_trusted_proxy(peer_ip, trusted_proxy_cidrs):
         return _forwarded_client_ip(forwarded, trusted_proxy_cidrs, peer_ip)
+    _warn_untrusted_proxy(peer_ip)
     return peer_ip
+
+
+@lru_cache(maxsize=16)
+def _warn_untrusted_proxy(peer_ip: str) -> None:
+    """Report each such peer once: usually TRUSTED_PROXY_CIDRS does not name the proxy.
+
+    Every device behind that proxy would otherwise be refused without a visible reason.
+    """
+    logger.warning("forwarded_header_from_untrusted_peer", extra={"peer_ip": peer_ip})
 
 
 def is_secure_request(request: Request, settings: Settings | None = None) -> bool:

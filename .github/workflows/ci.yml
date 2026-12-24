@@ -20,8 +20,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A release calls this workflow under its own name. The tagged commit keeps the checks of
+  # two releases apart.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.source_ref }}
+  cancel-in-progress: ${{ inputs.source_ref == '' }}
 
 jobs:
   lint:
@@ -68,7 +70,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd="pg_isready -U alarm -d alarm"
+          --health-cmd="pg_isready -h 127.0.0.1 -U alarm -d alarm"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20

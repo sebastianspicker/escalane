@@ -27,3 +27,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # The project requires Python 3.14. Without this rule only the newest version is
+      # proposed, and its patch releases never arrive.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

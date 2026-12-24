@@ -36,7 +36,9 @@ data, personal data, and internal hostnames.
   every client shares the proxy's address and one client's failures block the
   others.
 - Anyone with a responder acknowledgement URL can use its token to acknowledge
-  that alarm. Treat the whole URL as a secret.
+  that alarm. Treat the whole URL as a secret. While the alarm is open, the page
+  shows the person, the room, and the name of whoever acknowledged it. After the
+  alarm is closed, it shows none of them.
 - Yealink triggers require a device token and, outside simulation, a source
   address in `YELK_IP_ALLOWLIST`.
 - Forwarded client and scheme headers are accepted only from
@@ -60,9 +62,9 @@ credentials. Enabled signed webhook callbacks require:
 - a `WEBHOOK_SECRET` of at least 32 characters
 
 Webhooks configured as escalation targets also require an exact allowed host
-and must pass the public-address checks. HTTP is permitted only when simulation mode is enabled;
-that does not relax host or address validation and does not apply to
-`WEBHOOK_URL`.
+and must pass the public-address checks. HTTP is permitted only when simulation
+mode is enabled, for targets and for `WEBHOOK_URL`; that does not relax host or
+address validation.
 
 The signed callback uses HMAC-SHA256 in `X-Hub-Signature-256`.
 
@@ -76,7 +78,9 @@ The API sets:
 - a same-origin Content Security Policy
 - a restrictive `Permissions-Policy`
 - `Strict-Transport-Security` for HTTPS requests
-- `Cache-Control: no-store` and `Pragma: no-cache` on acknowledgement pages
+- `Cache-Control: no-store` on everything except the static assets
+
+Request bodies are limited to 4 MiB before any key is checked.
 
 CORS is not configured. Serve the browser interface and API from the same
 origin behind a reverse proxy.
@@ -84,7 +88,7 @@ origin behind a reverse proxy.
 ## Data handling
 
 - PostgreSQL contains alarm, identity, location, configuration, and audit data.
-- Redis contains queues, sessions, idempotency state, and rate-limit state.
+- Redis contains queues, sessions, and rate-limit state.
 - Stored provider errors use a limited set of diagnostic categories rather
   than raw error responses.
 - Seed imports limit input size, nesting, and node count, reject aliases, and

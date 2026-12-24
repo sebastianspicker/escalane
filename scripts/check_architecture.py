@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -144,9 +145,14 @@ def _imports(path: Path, package_root: Path = PACKAGE_ROOT) -> list[ImportRefere
                 if node.level
                 else node.module
             )
-            if namespace == "escalane" or (
-                namespace is not None and namespace.startswith("escalane.")
-            ):
+            if namespace == "escalane":
+                # "from escalane import web" and "from .. import web" name the package here.
+                imports.extend(
+                    ImportReference(f"escalane.{alias.name}", node.lineno)
+                    for alias in node.names
+                    if not alias.name.startswith("__")
+                )
+            elif namespace is not None and namespace.startswith("escalane."):
                 imports.append(ImportReference(namespace, node.lineno))
     return imports
 
@@ -166,10 +172,11 @@ def _private_imports(tree: ast.AST) -> list[tuple[str, str, int]]:
     """Return underscore-prefixed names imported from other Escalane modules."""
     found: list[tuple[str, str, int]] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            if node.module == "escalane" or node.module.startswith("escalane."):
+        if isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
+            if node.level or module == "escalane" or module.startswith("escalane."):
                 found.extend(
-                    (node.module, alias.name, node.lineno)
+                    (module, alias.name, node.lineno)
                     for alias in node.names
                     if alias.name.startswith("_") and not alias.name.startswith("__")
                 )
@@ -196,9 +203,24 @@ def _mentions_async_session(annotation: ast.expr | None) -> bool:
 
 
 def _session_names(tree: ast.AST) -> set[str]:
-    """Return names that hold an AsyncSession: `session` or annotated parameters."""
+    """Return names that hold an AsyncSession.
+
+    These are `session`, annotated parameters, and whatever `async with ...sessionmaker() as x`
+    or `async with sm() as x` binds. A sessionmaker is recognised by its name.
+    """
     names = {"session"}
     for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncWith):
+            names.update(
+                item.optional_vars.id
+                for item in node.items
+                if isinstance(item.optional_vars, ast.Name)
+                and isinstance(item.context_expr, ast.Call)
+                and re.search(
+                    r"(sessionmaker\W*|\bsm|session_factory|AsyncSession)$",
+                    ast.unparse(item.context_expr.func),
+                )
+            )
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
             arguments = node.args
             for argument in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]:

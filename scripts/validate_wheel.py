@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import re
 import sys
+from collections.abc import Iterable
+from importlib.metadata import distributions
 from importlib.resources import files
 from pathlib import Path
 from zipfile import ZipFile
@@ -88,6 +91,27 @@ def validate_installed() -> list[str]:
     return errors
 
 
+def _canonical(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def unpinned(installed: Iterable[tuple[str, str]], constraints: str) -> list[str]:
+    """Return installed distributions that no constraint pins to their version.
+
+    pip installs a new indirect dependency at its latest version without a word, so the
+    installed set has to be compared with the pins.
+    """
+    pins = {
+        _canonical(name): version
+        for name, version in re.findall(r"(?m)^([A-Za-z0-9._-]+)==([^\s;#]+)", constraints)
+    }
+    return sorted(
+        f"not pinned: {name}=={version} (constraints: {pins.get(_canonical(name), 'missing')})"
+        for name, version in installed
+        if _canonical(name) not in {"escalane", "pip"} and pins.get(_canonical(name)) != version
+    )
+
+
 def main() -> int:
     """Validate the wheel, or the installed package with ``--installed``."""
     parser = argparse.ArgumentParser()
@@ -97,10 +121,18 @@ def main() -> int:
         action="store_true",
         help="check packaged resources of the installed package instead of a wheel file",
     )
+    parser.add_argument(
+        "--constraints",
+        type=Path,
+        help="with --installed: require that this file pins every installed distribution",
+    )
     args = parser.parse_args()
 
     if args.installed:
         errors = validate_installed()
+        if args.constraints:
+            installed = [(item.name, item.version) for item in distributions()]
+            errors.extend(unpinned(installed, args.constraints.read_text()))
         if errors:
             print("Installed package validation failed:")
             print("\n".join(errors))
