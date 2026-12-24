@@ -95,10 +95,10 @@ async def admin_escalation_save(
         await save_policy_from_console(
             session,
             command,
+            settings=settings,
             expected_version=version,
             operator_name=browser_session.operator_name,
             request_id=getattr(request.state, "request_id", None),
-            audited_policy=body.model_dump(mode="json"),
         )
     except MissingTargetAddressError as exc:
         raise HTTPException(status_code=422, detail="new_target_address_required") from exc

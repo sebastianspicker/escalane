@@ -11,10 +11,10 @@ import yaml
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from escalane.config.errors import ConflictError, ValidationError
+from escalane.config.errors import ConflictError, EscalaneError, ValidationError
 from escalane.config.settings import Settings
 from escalane.configuration.audit import add_admin_audit_event
-from escalane.configuration.seed import apply_seed
+from escalane.configuration.seed import SeedSummary, apply_seed
 
 _YAML_TYPES = {
     "application/x-yaml",
@@ -40,6 +40,18 @@ def _yaml_children(node: yaml.Node, depth: int) -> list[tuple[yaml.Node, int]]:
     return []
 
 
+def _reject_repeated_keys(node: yaml.MappingNode) -> None:
+    """YAML parsers keep the last of two equal keys, which would drop a whole section."""
+    seen: set[str] = set()
+    for key, _value in node.value:
+        if isinstance(key, yaml.ScalarNode):
+            if key.value in seen:
+                raise ValidationError(
+                    f"Seed repeats the key {key.value[:100]!r} in line {key.start_mark.line + 1}"
+                )
+            seen.add(key.value)
+
+
 def _validate_yaml_nodes(node: yaml.Node | None) -> None:
     """Reject aliases and bound the composed graph before safe construction."""
     if node is None:
@@ -54,6 +66,8 @@ def _validate_yaml_nodes(node: yaml.Node | None) -> None:
         seen.add(node_id)
         if len(seen) > _MAX_SEED_NODES or depth > _MAX_SEED_DEPTH:
             raise ValidationError("Seed payload exceeds structural complexity limits")
+        if isinstance(current, yaml.MappingNode):
+            _reject_repeated_keys(current)
         stack.extend(_yaml_children(current, depth))
 
 
@@ -74,6 +88,13 @@ def _validate_payload_complexity(data: Any) -> None:
             stack.extend((value, depth + 1) for value in current)
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValidationError("Seed repeats a key")
+    return result
+
+
 def parse_seed_payload(content_type: str, raw: bytes) -> dict[str, Any]:
     """Parse a JSON or YAML seed payload after enforcing the size limit."""
     if len(raw) > MAX_SEED_BYTES:
@@ -88,7 +109,7 @@ def parse_seed_payload(content_type: str, raw: bytes) -> dict[str, Any]:
             raise ValidationError("Invalid YAML seed payload") from exc
     else:
         try:
-            data = json.loads(raw or b"{}")
+            data = json.loads(raw or b"{}", object_pairs_hook=_unique_keys)
         except (json.JSONDecodeError, RecursionError, UnicodeDecodeError) as exc:
             raise ValidationError("Invalid JSON seed payload") from exc
 
@@ -107,7 +128,7 @@ def seed_digest(raw: bytes) -> str:
 
 def seed_sections(data: dict[str, Any]) -> list[str]:
     """Return the sorted top-level sections present in parsed seed data."""
-    return sorted(data)
+    return sorted(str(key) for key in data)
 
 
 def seed_digest_matches(content_hash: str | None, digest: str) -> bool:
@@ -122,16 +143,17 @@ async def apply_seed_payload(
     *,
     data: dict[str, Any],
     settings: Settings,
-) -> None:
-    """Apply parsed seed data and translate structure errors to domain validation."""
+    commit: bool = True,
+) -> SeedSummary:
+    """Apply parsed seed data, or only try it; nothing is stored unless all of it is valid."""
     try:
-        await apply_seed(session, data, settings)
+        return await apply_seed(session, data, settings, commit=commit)
     except IntegrityError as exc:
         await session.rollback()
         raise ConflictError("Seed data conflicts with a concurrent or referenced resource") from exc
-    except (KeyError, TypeError, ValueError) as exc:
+    except EscalaneError:
         await session.rollback()
-        raise ValidationError("Invalid seed structure or values") from exc
+        raise
 
 
 async def apply_seed_import(
@@ -142,8 +164,8 @@ async def apply_seed_import(
     settings: Settings,
     operator_name: str,
     request_id: str | None,
-) -> None:
-    """Audit and apply an operator seed import in one transaction."""
+) -> SeedSummary:
+    """Audit and apply a seed import in one transaction."""
     add_admin_audit_event(
         session,
         operator_name=operator_name,
@@ -153,4 +175,4 @@ async def apply_seed_import(
         changed_fields={"content_hash": digest, "sections": seed_sections(data)},
         request_id=request_id,
     )
-    await apply_seed_payload(session, data=data, settings=settings)
+    return await apply_seed_payload(session, data=data, settings=settings)

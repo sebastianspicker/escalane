@@ -18,6 +18,7 @@ from escalane.configuration.master_data import (
     UnknownResourceError,
     deactivate_resource,
     delete_resource,
+    devices_without_context,
     is_resource_name,
     list_resources,
     save_resource,
@@ -57,7 +58,9 @@ def _mutation_http_error(
     return HTTPException(status_code=409, detail=exc.public_detail)
 
 
-def _resource_row(resource_name: str, item: Any) -> dict[str, Any]:
+def _resource_row(
+    resource_name: str, item: Any, incomplete: dict[str, list[str]]
+) -> dict[str, Any]:
     """Build editable display data while keeping device tokens out of rendered forms."""
     values: dict[str, Any] = {}
     masked: dict[str, str] = {}
@@ -74,6 +77,7 @@ def _resource_row(resource_name: str, item: Any) -> dict[str, Any]:
         "active": item.active,
         "values": values,
         "masked": masked,
+        "alarm_lacks": incomplete.get(item.id, []),
     }
 
 
@@ -93,6 +97,7 @@ async def admin_configuration_list(
     except UnknownResourceError as exc:
         raise _page_not_found() from exc
     items = resource_page.items
+    incomplete = await devices_without_context(session, items) if resource_name == "devices" else {}
     page_url = f"/admin/configuration/{resource_name}"
     params = {"lang": locale, "limit": str(limit)}
     next_url = (
@@ -108,7 +113,7 @@ async def admin_configuration_list(
         next_page_url=next_url,
         first_page_url=f"{page_url}?{urlencode(params)}" if after is not None else None,
         fields=RESOURCE_FIELDS[resource_name],
-        resources=[_resource_row(resource_name, item) for item in items],
+        resources=[_resource_row(resource_name, item, incomplete) for item in items],
         save_action=f"/admin/configuration/{resource_name}/save?lang={locale}",
         csrf_token=browser_session.csrf_token,
         operator_name=browser_session.operator_name,
@@ -165,15 +170,18 @@ async def admin_configuration_save(
         raise _page_not_found()
     form = await request.form()
     changed_fields = _resource_form_values(resource_name, form, creating=version is None)
-    await save_resource(
-        session,
-        resource_name=resource_name,
-        resource_id=resource_id,
-        version=version,
-        values=changed_fields,
-        operator_name=browser_session.operator_name,
-        request_id=getattr(request.state, "request_id", None),
-    )
+    try:
+        await save_resource(
+            session,
+            resource_name=resource_name,
+            resource_id=resource_id.strip(),
+            version=version,
+            values=changed_fields,
+            operator_name=browser_session.operator_name,
+            request_id=getattr(request.state, "request_id", None),
+        )
+    except ResourceStateConflict as exc:
+        raise _mutation_http_error(exc) from exc
     await set_saved_flash(request, browser_session)
     locale = requested_locale(request, request.query_params.get("lang"))
     return local_redirect(f"/admin/configuration/{resource_name}?lang={locale}")
@@ -203,7 +211,7 @@ ConfigurationMutationContext = Annotated[
 ]
 
 
-@router.post("/admin/configuration/{resource_name}/{resource_id}/deactivate")
+@router.post("/admin/configuration/{resource_name}/{resource_id:path}/deactivate")
 async def admin_configuration_deactivate(
     resource_name: str,
     resource_id: str,
@@ -226,7 +234,7 @@ async def admin_configuration_deactivate(
     return local_redirect(f"/admin/configuration/{resource_name}?lang={locale}")
 
 
-@router.post("/admin/configuration/{resource_name}/{resource_id}/delete")
+@router.post("/admin/configuration/{resource_name}/{resource_id:path}/delete")
 async def admin_configuration_delete(
     resource_name: str,
     resource_id: str,

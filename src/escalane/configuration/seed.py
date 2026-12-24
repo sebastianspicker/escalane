@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -11,8 +13,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from escalane.config.errors import ValidationError
 from escalane.config.settings import Settings
-from escalane.configuration.master_data import lock_active_referenced_parents
-from escalane.configuration.policy import TARGET_CHANNELS
+from escalane.configuration.master_data import (
+    active_dependency_count,
+    lock_active_referenced_parents,
+)
+from escalane.configuration.policy import (
+    DEFAULT_POLICY_ID,
+    StepCommand,
+    ensure_first_step_pages,
+    normalised_target_address,
+    require_default_policy,
+    require_known_targets,
+    validate_steps,
+)
+from escalane.configuration.seed_schema import (
+    DeviceSeed,
+    PersonSeed,
+    PolicySeed,
+    RoomSeed,
+    Seed,
+    SiteSeed,
+    StepSeed,
+    parse_seed,
+)
 from escalane.persistence.models import (
     Device,
     EscalationPolicy,
@@ -24,20 +47,6 @@ from escalane.persistence.models import (
 )
 
 _ENV_PATTERN = re.compile(r"^\$\{([A-Z0-9_]+)\}$")
-_TRUE_VALUES = {"1", "true", "yes", "on"}
-_FALSE_VALUES = {"0", "false", "no", "off"}
-
-
-def _coerce_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in _TRUE_VALUES:
-            return True
-        if lowered in _FALSE_VALUES:
-            return False
-    return bool(value)
 
 
 def _placeholder_name(value: Any) -> str | None:
@@ -67,8 +76,12 @@ def _reject_unplaced_placeholders(value: Any) -> None:
             _reject_unplaced_placeholders(item)
 
 
-def _copy_seed_records(value: Any) -> list[dict[str, Any]]:
-    return [dict(item) for item in value or []]
+def _copy_seed_records(key: str, value: Any) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValidationError(f"Seed section {key} must be a list of records")
+    return [dict(item) for item in value]
 
 
 def _expand_device_tokens(devices: list[dict[str, Any]], settings: Settings) -> None:
@@ -115,7 +128,7 @@ def _expand_seed_records[ExpansionValue](
     expand: Callable[[list[dict[str, Any]], ExpansionValue], None],
     expansion_value: ExpansionValue,
 ) -> None:
-    records = _copy_seed_records(data.get(key))
+    records = _copy_seed_records(key, data.get(key))
     expand(records, expansion_value)
     data[key] = records
 
@@ -137,247 +150,199 @@ def _expand_env(raw: dict[str, Any], settings: Settings) -> dict[str, Any]:
     return data
 
 
-# FOR NO KEY UPDATE: these rows are changed, never deleted, so a button press that refers
-# to them (a foreign key check) does not have to wait for the import.
-async def _upsert_sites(session: AsyncSession, sites: list[dict[str, Any]]) -> None:
-    for site_data in sites:
-        site = await session.scalar(
-            select(Site).where(Site.id == site_data["id"]).with_for_update(key_share=True)
-        )
-        if not site:
-            session.add(
-                Site(
-                    id=site_data["id"],
-                    name=site_data["name"],
-                    active=_coerce_bool(site_data.get("active", True)),
-                )
+@dataclass(slots=True)
+class _Summary:
+    """How many records of one section an import adds and changes."""
+
+    created: int = 0
+    updated: int = 0
+
+
+type SeedSummary = dict[str, _Summary]
+
+
+async def _locked(session: AsyncSession, model: Any, condition: Any) -> Any:
+    """Lock one row FOR NO KEY UPDATE.
+
+    Imports change these rows but never delete them, so a button press that refers to
+    them (a foreign key check) does not have to wait for the import.
+    """
+    return await session.scalar(select(model).where(condition).with_for_update(key_share=True))
+
+
+def _write(session: AsyncSession, model: Any, row: Any, record: Any, summary: _Summary) -> None:
+    """Insert a record with its defaults, or change only the fields that the seed names.
+
+    A field that is left out keeps its stored value, so re-importing a seed does not
+    switch a deactivated device back on. An explicit ``null`` clears an optional field.
+    """
+    if row is None:
+        session.add(model(**record.model_dump()))
+        summary.created += 1
+        return
+    for field, value in record.model_dump(exclude_unset=True, exclude={"id"}).items():
+        setattr(row, field, value)
+    if hasattr(row, "version"):
+        row.version += 1
+    summary.updated += 1
+
+
+def _with_stored(record: Any, row: Any, *fields: str) -> dict[str, Any]:
+    """Return the values a record will have after the import."""
+    return {
+        field: getattr(record, field)
+        if row is None or field in record.model_fields_set
+        else getattr(row, field)
+        for field in fields
+    }
+
+
+async def _device_row(session: AsyncSession, device: DeviceSeed) -> Device | None:
+    """Find a device by ID, so that its token can change, or else by its token."""
+    by_id: Device | None = await _locked(session, Device, Device.id == device.id)
+    by_token: Device | None = await _locked(
+        session, Device, Device.device_token == device.device_token
+    )
+    if by_id is not None and by_token is not None and by_id.id != by_token.id:
+        raise ValidationError(f"Device {device.id!r} uses the token of device {by_token.id!r}")
+    return by_id or by_token
+
+
+async def _refuse_orphans(
+    session: AsyncSession, resource_name: str, records: Sequence[SiteSeed | RoomSeed | PersonSeed]
+) -> None:
+    """Apply the rule of the Deactivate button once every record of the seed is in place."""
+    for record in records:
+        if record.active:
+            continue
+        count = await active_dependency_count(session, resource_name, record.id)
+        if count:
+            raise ValidationError(
+                f"{resource_name}: {record.id!r} cannot be inactive while {count} active "
+                f"{'room(s)' if resource_name == 'sites' else 'device(s)'} use it"
             )
-        else:
-            site.name = site_data["name"]
-            site.active = _coerce_bool(site_data.get("active", True))
-            site.version += 1
 
 
-async def _upsert_rooms(session: AsyncSession, rooms: list[dict[str, Any]]) -> None:
-    for room_data in rooms:
-        active = _coerce_bool(room_data.get("active", True))
+async def _upsert_master_data(
+    session: AsyncSession, seed: Seed, summary: dict[str, _Summary]
+) -> None:
+    for site in seed.sites:
+        row = await _locked(session, Site, Site.id == site.id)
+        _write(session, Site, row, site, summary["sites"])
+    for person in seed.persons:
+        row = await _locked(session, Person, Person.id == person.id)
+        _write(session, Person, row, person, summary["persons"])
+    for room in seed.rooms:
+        row = await _locked(session, Room, Room.id == room.id)
         await lock_active_referenced_parents(
-            session,
-            resource_name="rooms",
-            values={"site_id": room_data["site_id"], "active": active},
+            session, resource_name="rooms", values=_with_stored(room, row, "site_id", "active")
         )
-        room = await session.scalar(
-            select(Room).where(Room.id == room_data["id"]).with_for_update(key_share=True)
-        )
-        if not room:
-            session.add(
-                Room(
-                    id=room_data["id"],
-                    site_id=room_data["site_id"],
-                    label=room_data["label"],
-                    floor=room_data.get("floor"),
-                    notes=room_data.get("notes"),
-                    active=active,
-                )
-            )
-        else:
-            room.site_id = room_data["site_id"]
-            room.label = room_data["label"]
-            room.floor = room_data.get("floor")
-            room.notes = room_data.get("notes")
-            room.active = active
-            room.version += 1
-
-
-async def _upsert_persons(session: AsyncSession, persons: list[dict[str, Any]]) -> None:
-    for person_data in persons:
-        person = await session.scalar(
-            select(Person).where(Person.id == person_data["id"]).with_for_update(key_share=True)
-        )
-        if not person:
-            session.add(
-                Person(
-                    id=person_data["id"],
-                    display_name=person_data["display_name"],
-                    role=person_data.get("role"),
-                    phone_mobile=person_data.get("phone_mobile"),
-                    phone_ext=person_data.get("phone_ext"),
-                    active=_coerce_bool(person_data.get("active", True)),
-                )
-            )
-        else:
-            person.display_name = person_data["display_name"]
-            person.role = person_data.get("role")
-            person.phone_mobile = person_data.get("phone_mobile")
-            person.phone_ext = person_data.get("phone_ext")
-            person.active = _coerce_bool(person_data.get("active", True))
-            person.version += 1
-
-
-async def _upsert_devices(session: AsyncSession, devices: list[dict[str, Any]]) -> None:
-    for device_data in devices:
-        active = _coerce_bool(device_data.get("active", True))
+        _write(session, Room, row, room, summary["rooms"])
+    for device in seed.devices:
+        row = await _device_row(session, device)
         await lock_active_referenced_parents(
             session,
             resource_name="devices",
-            values={
-                "person_id": device_data.get("person_id"),
-                "room_id": device_data.get("room_id"),
-                "active": active,
-            },
+            values=_with_stored(device, row, "person_id", "room_id", "active"),
         )
-        device = await session.scalar(
-            select(Device)
-            .where(Device.device_token == device_data["device_token"])
-            .with_for_update(key_share=True)
+        _write(session, Device, row, device, summary["devices"])
+    await session.flush()
+    await _refuse_orphans(session, "sites", seed.sites)
+    await _refuse_orphans(session, "people", seed.persons)
+    await _refuse_orphans(session, "rooms", seed.rooms)
+
+
+async def _advance_policy(session: AsyncSession, policy: PolicySeed | None) -> bool:
+    """Lock the policy and give it a new version, also when only its parts change.
+
+    An editor that is open in the console then notices that it is out of date.
+    """
+    row = await session.scalar(
+        select(EscalationPolicy).where(EscalationPolicy.id == DEFAULT_POLICY_ID).with_for_update()
+    )
+    if row is None:
+        name = policy.name if policy else "Default"
+        session.add(EscalationPolicy(id=DEFAULT_POLICY_ID, name=name))
+        await session.flush()
+        return True
+    if policy is not None and "name" in policy.model_fields_set:
+        row.name = policy.name
+    row.version += 1
+    return False
+
+
+def _step_commands(seed: Seed) -> tuple[StepCommand, ...]:
+    return tuple(
+        StepCommand(step.step_no, step.after_seconds, tuple(step.target_ids))
+        for step in seed.escalation_steps
+    )
+
+
+async def _replace_steps(session: AsyncSession, steps: Sequence[StepSeed]) -> None:
+    existing = await session.scalars(
+        select(EscalationStep)
+        .where(EscalationStep.policy_id == DEFAULT_POLICY_ID)
+        .with_for_update()
+    )
+    for row in existing:
+        await session.delete(row)
+    await session.flush()
+    session.add_all(
+        EscalationStep(
+            policy_id=DEFAULT_POLICY_ID,
+            step_no=step.step_no,
+            after_seconds=step.after_seconds,
+            target_id=target_id,
         )
-        if not device:
-            session.add(
-                Device(
-                    id=device_data["id"],
-                    vendor=device_data.get("vendor", "yealink"),
-                    model_family=device_data.get("model_family", "T5"),
-                    mac=device_data.get("mac"),
-                    account_ext=device_data.get("account_ext"),
-                    device_token=device_data["device_token"],
-                    person_id=device_data.get("person_id"),
-                    room_id=device_data.get("room_id"),
-                    active=active,
-                )
-            )
-        else:
-            device.vendor = device_data.get("vendor", device.vendor)
-            device.model_family = device_data.get("model_family", device.model_family)
-            device.mac = device_data.get("mac")
-            device.account_ext = device_data.get("account_ext")
-            device.person_id = device_data.get("person_id")
-            device.room_id = device_data.get("room_id")
-            device.active = active
-            device.version += 1
+        for step in steps
+        for target_id in step.target_ids
+    )
 
 
-async def _upsert_policy(session: AsyncSession, policy: dict[str, Any] | None) -> None:
-    if policy:
-        policy_id = policy.get("id", "default")
-        esc_policy = await session.scalar(
-            select(EscalationPolicy).where(EscalationPolicy.id == policy_id).with_for_update()
+async def _apply_policy(
+    session: AsyncSession, seed: Seed, settings: Settings, summary: dict[str, _Summary]
+) -> None:
+    if not (seed.escalation_policy or seed.escalation_targets or seed.escalation_steps):
+        return
+    created = await _advance_policy(session, seed.escalation_policy)
+    if seed.escalation_policy:
+        summary["escalation_policy"] = _Summary(created=int(created), updated=int(not created))
+    for target in seed.escalation_targets:
+        target.address = normalised_target_address(
+            target.id, target.channel, target.address, settings
         )
-        if not esc_policy:
-            session.add(EscalationPolicy(id=policy_id, name=policy.get("name", "Default")))
-        else:
-            esc_policy.name = policy.get("name", esc_policy.name)
-            esc_policy.version += 1
-
-
-async def _upsert_targets(session: AsyncSession, targets: list[dict[str, Any]]) -> None:
-    for target_data in targets:
-        if target_data["channel"] not in TARGET_CHANNELS:
-            # Without this, an unknown channel was stored and later skipped at alarm time.
-            raise ValidationError(
-                f"Unknown channel {target_data['channel']!r} for escalation target "
-                f"{target_data['id']!r}; use one of {', '.join(sorted(TARGET_CHANNELS))}"
-            )
-        target = await session.scalar(
-            select(EscalationTarget)
-            .where(EscalationTarget.id == target_data["id"])
-            .with_for_update()
+        row = await session.scalar(
+            select(EscalationTarget).where(EscalationTarget.id == target.id).with_for_update()
         )
-        if not target:
-            session.add(
-                EscalationTarget(
-                    id=target_data["id"],
-                    label=target_data["label"],
-                    channel=target_data["channel"],
-                    address=target_data["address"],
-                    enabled=_coerce_bool(target_data.get("enabled", True)),
-                )
-            )
-        else:
-            target.label = target_data["label"]
-            target.channel = target_data["channel"]
-            target.address = target_data["address"]
-            target.enabled = _coerce_bool(target_data.get("enabled", True))
+        _write(session, EscalationTarget, row, target, summary["escalation_targets"])
+    await session.flush()
+    if seed.escalation_steps:
+        await require_known_targets(session, targets=(), steps=_step_commands(seed))
+        await _replace_steps(session, seed.escalation_steps)
+        await session.flush()
+        summary["escalation_steps"].updated = len(seed.escalation_steps)
+    await ensure_first_step_pages(session)
 
 
-def _normalise_seed_step(step: dict[str, Any]) -> tuple[str, int, int, list[str]]:
-    policy_id = str(step["policy_id"])
-    step_no = int(step["step_no"])
-    after_seconds = int(step["after_seconds"])
-    target_ids = [str(target_id) for target_id in step.get("target_ids") or []]
-    if not target_ids:
-        raise ValidationError(
-            f"Escalation policy {policy_id} step {step_no} must reference a target"
-        )
-    if step_no < 0 or after_seconds < 0:
-        raise ValidationError("Escalation step numbers and delays must be non-negative")
-    return policy_id, step_no, after_seconds, target_ids
+async def apply_seed(
+    session: AsyncSession, raw: dict[str, Any], settings: Settings, *, commit: bool = True
+) -> SeedSummary:
+    """Check a seed completely, reconcile it in one transaction and report what changed.
 
+    ``commit=False`` rolls back at the end, so a preview runs exactly what an import runs.
+    """
+    seed = parse_seed(_expand_env(raw or {}, settings))
+    require_default_policy(
+        *([seed.escalation_policy.id] if seed.escalation_policy else []),
+        *(step.policy_id for step in seed.escalation_steps),
+    )
+    validate_steps(_step_commands(seed))
 
-def _validated_seed_steps(
-    steps: list[dict[str, Any]],
-) -> list[tuple[str, int, int, list[str]]]:
-    delays_by_step: dict[tuple[str, int], int] = {}
-    normalised: list[tuple[str, int, int, list[str]]] = []
-    for step in steps:
-        values = _normalise_seed_step(step)
-        policy_id, step_no, after_seconds, _target_ids = values
-        schedule_key = (policy_id, step_no)
-        previous_delay = delays_by_step.setdefault(schedule_key, after_seconds)
-        if previous_delay != after_seconds:
-            raise ValidationError(
-                f"Conflicting after_seconds values for policy {policy_id} step {step_no}"
-            )
-        normalised.append(values)
-    return normalised
-
-
-async def _replace_escalation_steps(session: AsyncSession, steps: list[dict[str, Any]]) -> None:
-    normalised = _validated_seed_steps(steps)
-
-    # Replace steps for policies included in the seed
-    policy_ids = sorted({policy_id for policy_id, _step, _delay, _targets in normalised})
-    for policy_id in policy_ids:
-        await session.scalar(
-            select(EscalationPolicy.id).where(EscalationPolicy.id == policy_id).with_for_update()
-        )
-        existing = await session.scalars(
-            select(EscalationStep).where(EscalationStep.policy_id == policy_id).with_for_update()
-        )
-        for row in existing:
-            await session.delete(row)
-
-    for policy_id, step_no, after_seconds, target_ids in normalised:
-        for target_id in target_ids:
-            session.add(
-                EscalationStep(
-                    policy_id=policy_id,
-                    step_no=step_no,
-                    after_seconds=after_seconds,
-                    target_id=target_id,
-                )
-            )
-
-
-def _seed_records(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    return list(data.get(key) or [])
-
-
-async def _replace_seed_steps(session: AsyncSession, data: dict[str, Any]) -> None:
-    steps = _seed_records(data, "escalation_steps")
-    if steps:
-        await _replace_escalation_steps(session, steps)
-
-
-async def apply_seed(session: AsyncSession, raw: dict[str, Any], settings: Settings) -> None:
-    """Expand configured placeholders and atomically reconcile the supplied seed."""
-    data = _expand_env(raw or {}, settings)
-
-    await _upsert_sites(session, _seed_records(data, "sites"))
-    await _upsert_persons(session, _seed_records(data, "persons"))
-    await _upsert_rooms(session, _seed_records(data, "rooms"))
-    await _upsert_devices(session, _seed_records(data, "devices"))
-    await _upsert_policy(session, data.get("escalation_policy"))
-    await _upsert_targets(session, _seed_records(data, "escalation_targets"))
-    await _replace_seed_steps(session, data)
-
-    await session.commit()
+    summary: SeedSummary = defaultdict(_Summary)
+    await _upsert_master_data(session, seed, summary)
+    await _apply_policy(session, seed, settings, summary)
+    if commit:
+        await session.commit()
+    else:
+        await session.rollback()
+    return dict(summary)

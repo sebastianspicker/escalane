@@ -188,7 +188,15 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "configuration_import": "Configuration import",
         "import_help": "Preview the YAML content and verify its hash before applying it.",
         "preview_ready": "Preview ready",
-        "validated_sections": "Validated sections",
+        "import_created": "{count} new",
+        "import_updated": "{count} changed",
+        "import_no_records": "This file changes nothing.",
+        "import_rejected": "Nothing was imported",
+        "incomplete": "Incomplete",
+        "alarm_lacks_person": "Alarms from this device will not name a person. "
+        "Assign an active person.",
+        "alarm_lacks_room": "Alarms from this device will not name a room. "
+        "Assign an active room in an active site.",
         "content_hash": "Content hash",
         "preview_import": "Preview import",
         "apply_import": "Apply reviewed import",
@@ -423,7 +431,15 @@ CATALOGUE: dict[str, dict[str, str]] = {
         "configuration_import": "Konfiguration importieren",
         "import_help": "Prüfen Sie den YAML-Inhalt und seinen Hash, bevor Sie ihn anwenden.",
         "preview_ready": "Vorschau bereit",
-        "validated_sections": "Geprüfte Bereiche",
+        "import_created": "{count} neu",
+        "import_updated": "{count} geändert",
+        "import_no_records": "Diese Datei ändert nichts.",
+        "import_rejected": "Es wurde nichts importiert",
+        "incomplete": "Unvollständig",
+        "alarm_lacks_person": "Alarme dieses Geräts nennen keine Person. "
+        "Ordnen Sie eine aktive Person zu.",
+        "alarm_lacks_room": "Alarme dieses Geräts nennen keinen Raum. "
+        "Ordnen Sie einen aktiven Raum an einem aktiven Standort zu.",
         "content_hash": "Inhalts-Hash",
         "preview_import": "Import prüfen",
         "apply_import": "Geprüften Import anwenden",

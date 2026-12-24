@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping
+from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from escalane.config.errors import ConflictError
+from escalane.configuration.audit import add_admin_audit_event
 from escalane.configuration.master_data import lock_active_referenced_parents
 from escalane.persistence.models import Device
 
@@ -18,51 +20,48 @@ class DeviceUpsertConflictError(ConflictError):
     """Raised when a concurrent or referential change blocks a device upsert."""
 
 
-@dataclass(frozen=True, slots=True)
-class DeviceUpsertCommand:
-    """Describe a device upsert keyed by its secret device token."""
+async def upsert_device(
+    session: AsyncSession,
+    *,
+    device_token: str,
+    values: Mapping[str, Any],
+    new_id: str | None = None,
+    request_id: str | None = None,
+) -> str:
+    """Change the named fields of the device with this token, or add the device.
 
-    device_token: str
-    vendor: str
-    model_family: str
-    mac: str | None = None
-    account_ext: str | None = None
-    person_id: str | None = None
-    room_id: str | None = None
-    id: str | None = None
-
-
-async def upsert_device(session: AsyncSession, command: DeviceUpsertCommand) -> str:
-    """Update the device with this token or insert it, then commit and return its id."""
-    values = {
-        "vendor": command.vendor,
-        "model_family": command.model_family,
-        "mac": command.mac,
-        "account_ext": command.account_ext,
-        "person_id": command.person_id,
-        "room_id": command.room_id,
+    Fields that are not in ``values`` keep what is stored. Overwriting them would take
+    the person and the room away from a device whose MAC address is corrected.
+    """
+    device: Device | None = await session.scalar(
+        select(Device).where(Device.device_token == device_token).with_for_update(key_share=True)
+    )
+    parents = {
+        field: values.get(field, getattr(device, field, None)) for field in ("person_id", "room_id")
     }
+    active = device.active if device else True
     await lock_active_referenced_parents(
+        session, resource_name="devices", values={**parents, "active": active}
+    )
+    action = "update" if device else "create"
+    if device is None:
+        device = Device(id=new_id or f"device:{uuid.uuid4()}", device_token=device_token)
+        device.vendor, device.model_family = "yealink", "T5"
+        session.add(device)
+    else:
+        device.version += 1
+    for field, value in values.items():
+        setattr(device, field, value)
+    device_id = device.id
+    add_admin_audit_event(
         session,
-        resource_name="devices",
-        values={**values, "active": True},
+        operator_name="api",
+        action=action,
+        resource_type="devices",
+        resource_id=device_id,
+        changed_fields=values,
+        request_id=request_id,
     )
-    device_id = await session.scalar(
-        update(Device)
-        .where(Device.device_token == command.device_token)
-        .values(**values, version=Device.version + 1)
-        .returning(Device.id)
-    )
-    if device_id is None:
-        device_id = command.id or f"device:{uuid.uuid4()}"
-        session.add(
-            Device(
-                id=device_id,
-                device_token=command.device_token,
-                last_seen_at=None,
-                **values,
-            )
-        )
     try:
         await session.commit()
     except IntegrityError as exc:

@@ -2,21 +2,30 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
-from typing import Any, Literal, get_args
+import re
+from dataclasses import asdict, dataclass, replace
+from typing import Literal, get_args
+from urllib.parse import urlsplit
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from escalane.config.errors import ConflictError, ValidationError
+from escalane.config.settings import Settings
 from escalane.configuration.audit import add_admin_audit_event
 from escalane.persistence.models import EscalationPolicy, EscalationStep, EscalationTarget
 
 # The one list of notification channels; the API schema and the seed import both check it.
 TargetChannel = Literal["email", "sms", "signal", "webhook"]
 TARGET_CHANNELS = frozenset(get_args(TargetChannel))
+# The worker reads this one policy.
+DEFAULT_POLICY_ID = "default"
+MAX_STEP_NO = 100
+# An alarm is escalated for at most a day.
+MAX_STEP_DELAY_SECONDS = 86_400
+_PHONE = re.compile(r"\+[0-9]{7,15}")
+_EMAIL = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +56,75 @@ class EscalationPolicyCommand:
     name: str
     targets: tuple[TargetCommand, ...]
     steps: tuple[StepCommand, ...]
+
+
+def require_default_policy(*policy_ids: str) -> None:
+    """Refuse other policies: they would be stored, never used, and share their targets."""
+    for policy_id in policy_ids:
+        if policy_id != DEFAULT_POLICY_ID:
+            raise ValidationError(
+                f"Unknown escalation policy {policy_id!r}. Only {DEFAULT_POLICY_ID!r} is used."
+            )
+
+
+def _webhook_problem(address: str, settings: Settings) -> str | None:
+    try:
+        url = urlsplit(address)
+        host, _port = url.hostname, url.port
+    except ValueError:
+        return "is not a valid URL"
+    schemes = {"https", "http"} if settings.simulation_enabled else {"https"}
+    if url.scheme not in schemes or not host:
+        return "must be an https:// URL"
+    allowed = {item.strip().lower() for item in settings.webhook_allowed_hosts.split(",")}
+    if host.lower() not in allowed:
+        return f"uses host {host!r}, which is not in WEBHOOK_ALLOWED_HOSTS"
+    return None
+
+
+def normalised_target_address(
+    target_id: str, channel: str, address: str, settings: Settings
+) -> str:
+    """Return an address its channel can use, or explain what is wrong with it.
+
+    A wrong address would otherwise show up only during an alarm, when nobody is paged.
+    """
+    address = address.strip()
+    problem: str | None = None
+    if not address:
+        problem = "is missing"
+    elif channel == "sms":
+        address = re.sub(r"[\s()/-]", "", address)
+        if not _PHONE.fullmatch(address):
+            problem = "must be a phone number in international form, such as +4915112345678"
+    elif channel == "email":
+        if not _EMAIL.fullmatch(address):
+            problem = "must be one email address"
+    elif channel == "signal":
+        # A group ID or a user name passes through; a phone number needs its country code.
+        if re.search(r"\s", address) or address.isdigit():
+            problem = "must be a group ID from the Signal bridge or a number that starts with +"
+    elif channel == "webhook":
+        problem = _webhook_problem(address, settings)
+    if problem:
+        raise ValidationError(f"Address of escalation target {target_id!r} {problem}")
+    return address
+
+
+async def ensure_first_step_pages(session: AsyncSession) -> None:
+    """Refuse a stored schedule that pages nobody when an alarm starts."""
+    rows = (
+        await session.execute(
+            select(EscalationStep.step_no, EscalationTarget.enabled)
+            .join(EscalationTarget, EscalationTarget.id == EscalationStep.target_id)
+            .where(EscalationStep.policy_id == DEFAULT_POLICY_ID)
+        )
+    ).all()
+    if rows and not any(step_no == 0 and enabled for step_no, enabled in rows):
+        raise ValidationError(
+            "Step 0 needs at least one enabled target. Otherwise nobody is paged when an "
+            "alarm starts."
+        )
 
 
 async def _upsert_policy(
@@ -111,7 +189,8 @@ async def _upsert_policy_targets(session: AsyncSession, targets: tuple[TargetCom
         target.enabled = target_in.enabled
 
 
-def _validate_step_duplicates(steps: tuple[StepCommand, ...]) -> None:
+def validate_steps(steps: tuple[StepCommand, ...]) -> None:
+    """Reject steps that repeat a target or disagree about their delay."""
     seen_pairs: set[tuple[int, str]] = set()
     delays_by_step: dict[int, int] = {}
     for step in steps:
@@ -133,12 +212,13 @@ def _validate_step_duplicates(steps: tuple[StepCommand, ...]) -> None:
             )
 
 
-async def _validate_referenced_targets(
+async def require_known_targets(
     session: AsyncSession,
     *,
     targets: tuple[TargetCommand, ...],
     steps: tuple[StepCommand, ...],
 ) -> None:
+    """Refuse steps that name a target which is neither submitted nor stored."""
     incoming_target_ids = {target.id for target in targets}
     referenced_target_ids = {target_id for step in steps for target_id in step.target_ids}
     if referenced_target_ids:
@@ -240,12 +320,16 @@ async def retain_masked_target_addresses(
     """Keep stored addresses when the browser resubmits intentionally blank masked fields."""
     targets: list[TargetCommand] = []
     for target in command.targets:
-        if target.address:
+        if target.address.strip():
             targets.append(target)
             continue
         existing_target = await session.get(EscalationTarget, target.id)
         if existing_target is None:
             raise MissingTargetAddressError("New escalation targets require an address")
+        if existing_target.channel != target.channel:
+            raise ValidationError(
+                f"Escalation target {target.id!r} needs a new address for its new channel"
+            )
         targets.append(replace(target, address=existing_target.address))
     return replace(command, targets=tuple(targets))
 
@@ -254,19 +338,48 @@ async def apply_escalation_policy(
     session: AsyncSession,
     command: EscalationPolicyCommand,
     *,
+    settings: Settings,
     expected_version: int | None = None,
+    operator_name: str = "api",
+    request_id: str | None = None,
 ) -> str:
-    """Persist a policy and advance its version for every successful write.
+    """Persist and audit a policy and advance its version for every successful write.
 
     Browser edits provide ``expected_version`` for compare-and-swap semantics;
     API upserts omit it and atomically advance the current version instead.
     """
+    require_default_policy(command.policy_id)
+    if not command.steps:
+        raise ValidationError("An escalation policy needs at least one step")
+    validate_steps(command.steps)
+    command = replace(
+        command,
+        targets=tuple(
+            replace(
+                target,
+                address=normalised_target_address(
+                    target.id, target.channel, target.address, settings
+                ),
+            )
+            for target in command.targets
+        ),
+    )
+    add_admin_audit_event(
+        session,
+        operator_name=operator_name,
+        action="update",
+        resource_type="escalation_policy",
+        resource_id=command.policy_id,
+        changed_fields={"policy": asdict(command)},
+        request_id=request_id,
+    )
     await _upsert_policy(session, command, expected_version=expected_version)
     await _upsert_policy_targets(session, command.targets)
-    _validate_step_duplicates(command.steps)
-    await _validate_referenced_targets(session, targets=command.targets, steps=command.steps)
+    await require_known_targets(session, targets=command.targets, steps=command.steps)
     await _replace_policy_steps(session, policy_id=command.policy_id, steps=command.steps)
     try:
+        await session.flush()
+        await ensure_first_step_pages(session)
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
@@ -278,10 +391,10 @@ async def save_policy_from_console(
     session: AsyncSession,
     command: EscalationPolicyCommand,
     *,
+    settings: Settings,
     expected_version: int,
     operator_name: str,
     request_id: str | None,
-    audited_policy: Mapping[str, Any],
 ) -> str:
     """Apply an operator's policy edit and audit it in the same transaction.
 
@@ -289,13 +402,11 @@ async def save_policy_from_console(
         MissingTargetAddressError: A new target was submitted without an address.
     """
     command = await retain_masked_target_addresses(session, command)
-    add_admin_audit_event(
+    return await apply_escalation_policy(
         session,
+        command,
+        settings=settings,
+        expected_version=expected_version,
         operator_name=operator_name,
-        action="update",
-        resource_type="escalation_policy",
-        resource_id=command.policy_id,
-        changed_fields={"policy": dict(audited_policy)},
         request_id=request_id,
     )
-    return await apply_escalation_policy(session, command, expected_version=expected_version)

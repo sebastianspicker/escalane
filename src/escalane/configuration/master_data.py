@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -91,7 +92,8 @@ async def lock_active_referenced_parents(
         parent = await session.scalar(select(model).where(model.id == parent_id).with_for_update())
         if parent is None or not parent.active:
             raise ConflictError(
-                "Active resource cannot reference an inactive or missing parent",
+                f"Active resource cannot reference an inactive or missing parent "
+                f"({field} {parent_id!r})",
                 details={
                     "resource_type": resource_name,
                     "parent_field": field,
@@ -158,11 +160,15 @@ async def _update_resource_if_current(
     values: dict[str, Any],
 ) -> None:
     """Update only the expected version to prevent lost operator edits."""
-    result = await session.execute(
-        update(model)
-        .where(model.id == resource_id, model.version == version)
-        .values(**values, version=model.version + 1)
-    )
+    try:
+        result = await session.execute(
+            update(model)
+            .where(model.id == resource_id, model.version == version)
+            .values(**values, version=model.version + 1)
+        )
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ResourceStateConflict("value_in_use_or_missing_reference") from exc
     if not _mutation_applied(result):
         raise _version_conflict(resource_id)
 
@@ -180,6 +186,8 @@ async def save_resource(
     """Create (``version is None``) or version-check update a row, audit it, and commit."""
     model = resource_model(resource_name)
     await lock_active_referenced_parents(session, resource_name=resource_name, values=values)
+    if version is not None and values.get("active") is False:
+        await _refuse_deactivation_in_use(session, resource_name, resource_id)
     if version is None:
         await _create_resource(session, model, resource_id, values)
     else:
@@ -196,9 +204,22 @@ async def save_resource(
     await session.commit()
 
 
-async def _active_dependency_counts(
+async def _refuse_deactivation_in_use(
     session: AsyncSession, resource_name: str, resource_id: str
-) -> dict[str, int]:
+) -> None:
+    """Hold the edit form to the rule of the Deactivate button."""
+    model = resource_model(resource_name)
+    item = await session.scalar(select(model).where(model.id == resource_id).with_for_update())
+    if item is None or not item.active:
+        return
+    count = await active_dependency_count(session, resource_name, resource_id)
+    if count:
+        raise ResourceStateConflict({"active_dependencies": count})
+
+
+async def active_dependency_count(
+    session: AsyncSession, resource_name: str, resource_id: str
+) -> int:
     """Count active child records that would become unusable after deactivation."""
     filters: dict[str, tuple[Any, Any]] = {
         "sites": (Room.id, (Room.site_id == resource_id) & Room.active.is_(True)),
@@ -207,10 +228,29 @@ async def _active_dependency_counts(
     }
     selected = filters.get(resource_name)
     if selected is None:
-        return {}
+        return 0
     column, condition = selected
-    count = int(await session.scalar(select(func.count(column)).where(condition)) or 0)
-    return {"active_dependencies": count}
+    return int(await session.scalar(select(func.count(column)).where(condition)) or 0)
+
+
+async def devices_without_context(
+    session: AsyncSession, devices: Sequence[Device]
+) -> dict[str, list[str]]:
+    """Name what an alarm from each active device would lack: a person, a room, or both."""
+    rows = await session.execute(
+        select(Device.id, Person.active, Room.active, Site.active)
+        .outerjoin(Person, Person.id == Device.person_id)
+        .outerjoin(Room, Room.id == Device.room_id)
+        .outerjoin(Site, Site.id == Room.site_id)
+        .where(Device.id.in_([device.id for device in devices if device.active]))
+    )
+    problems = {
+        device_id: [
+            name for name, usable in (("person", person), ("room", room and site)) if not usable
+        ]
+        for device_id, person, room, site in rows
+    }
+    return {device_id: missing for device_id, missing in problems.items() if missing}
 
 
 async def _historical_dependency_count(
@@ -277,9 +317,9 @@ async def deactivate_resource(
 ) -> None:
     """Deactivate the expected version unless active dependants still need the row."""
     model, _item = await _lock_resource_for_mutation(session, resource_name, resource_id, version)
-    blockers = await _active_dependency_counts(session, resource_name, resource_id)
-    if any(blockers.values()):
-        raise ResourceStateConflict(blockers)
+    count = await active_dependency_count(session, resource_name, resource_id)
+    if count:
+        raise ResourceStateConflict({"active_dependencies": count})
     result = await session.execute(
         update(model)
         .where(model.id == resource_id, model.version == version)

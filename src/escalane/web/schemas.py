@@ -7,16 +7,39 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from escalane.alarms.severity import PRIORITY_ALL
 from escalane.configuration.policy import (
+    MAX_STEP_DELAY_SECONDS,
+    MAX_STEP_NO,
     EscalationPolicyCommand,
     StepCommand,
     TargetChannel,
     TargetCommand,
 )
 from escalane.persistence.models import AlarmStatus
+
+
+def _without_nul(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("must not contain NUL characters")
+    return value
+
+
+# PostgreSQL cannot store NUL, and a blank name or ID is never meant.
+StoredText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=1000),
+    AfterValidator(_without_nul),
+]
 
 
 class TriggerResponse(BaseModel):
@@ -58,35 +81,47 @@ class TransitionIn(BaseModel):
 
 
 class DeviceUpsertIn(BaseModel):
-    id: str | None = None
-    vendor: str = "yealink"
-    model_family: str = "T5"
-    mac: str | None = None
-    account_ext: str | None = None
-    device_token: str
-    person_id: str | None = None
-    room_id: str | None = None
+    """Only the fields that are sent change a known device; ``null`` clears one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    device_token: StoredText
+    id: StoredText | None = None
+    vendor: StoredText = "yealink"
+    model_family: StoredText = "T5"
+    mac: StoredText | None = None
+    account_ext: StoredText | None = None
+    person_id: StoredText | None = None
+    room_id: StoredText | None = None
 
 
 class TargetIn(BaseModel):
-    id: str
-    label: str
+    model_config = ConfigDict(extra="forbid")
+
+    id: StoredText
+    label: StoredText
     channel: TargetChannel
-    address: str
+    address: str = Field(max_length=1000)
     enabled: bool = True
 
 
 class StepIn(BaseModel):
-    step_no: int = Field(ge=0)
-    after_seconds: int = Field(ge=0)
+    model_config = ConfigDict(extra="forbid")
+
+    step_no: int = Field(ge=0, le=MAX_STEP_NO)
+    after_seconds: int = Field(ge=0, le=MAX_STEP_DELAY_SECONDS)
     target_ids: list[str] = Field(min_length=1)
 
 
 class EscalationPolicyIn(BaseModel):
+    """A complete policy. Every request replaces all steps, so none may be left out."""
+
+    model_config = ConfigDict(extra="forbid")
+
     policy_id: str = "default"
-    name: str = "Default"
-    targets: list[TargetIn] = Field(default_factory=list)
-    steps: list[StepIn] = Field(default_factory=list)
+    name: StoredText = "Default"
+    targets: list[TargetIn]
+    steps: list[StepIn] = Field(min_length=1)
 
 
 def to_escalation_policy_command(payload: EscalationPolicyIn) -> EscalationPolicyCommand:
