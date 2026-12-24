@@ -137,10 +137,12 @@ def _expand_env(raw: dict[str, Any], settings: Settings) -> dict[str, Any]:
     return data
 
 
+# FOR NO KEY UPDATE: these rows are changed, never deleted, so a button press that refers
+# to them (a foreign key check) does not have to wait for the import.
 async def _upsert_sites(session: AsyncSession, sites: list[dict[str, Any]]) -> None:
     for site_data in sites:
         site = await session.scalar(
-            select(Site).where(Site.id == site_data["id"]).with_for_update()
+            select(Site).where(Site.id == site_data["id"]).with_for_update(key_share=True)
         )
         if not site:
             session.add(
@@ -165,7 +167,7 @@ async def _upsert_rooms(session: AsyncSession, rooms: list[dict[str, Any]]) -> N
             values={"site_id": room_data["site_id"], "active": active},
         )
         room = await session.scalar(
-            select(Room).where(Room.id == room_data["id"]).with_for_update()
+            select(Room).where(Room.id == room_data["id"]).with_for_update(key_share=True)
         )
         if not room:
             session.add(
@@ -190,7 +192,7 @@ async def _upsert_rooms(session: AsyncSession, rooms: list[dict[str, Any]]) -> N
 async def _upsert_persons(session: AsyncSession, persons: list[dict[str, Any]]) -> None:
     for person_data in persons:
         person = await session.scalar(
-            select(Person).where(Person.id == person_data["id"]).with_for_update()
+            select(Person).where(Person.id == person_data["id"]).with_for_update(key_share=True)
         )
         if not person:
             session.add(
@@ -227,7 +229,7 @@ async def _upsert_devices(session: AsyncSession, devices: list[dict[str, Any]]) 
         device = await session.scalar(
             select(Device)
             .where(Device.device_token == device_data["device_token"])
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
         if not device:
             session.add(

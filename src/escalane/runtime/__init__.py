@@ -1,1 +1,1 @@
-"""Redis-backed coordination primitives for limits and idempotency."""
+"""Redis-backed request limits."""

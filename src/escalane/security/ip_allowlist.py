@@ -1,9 +1,27 @@
-"""IP allowlist parsing for inbound Yealink trigger requests."""
+"""Address parsing and allowlist checks for inbound requests."""
 
 from __future__ import annotations
 
 import ipaddress
 from functools import lru_cache
+
+
+def parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Read one address in the forms that proxies and dual-stack sockets report.
+
+    ``::ffff:10.0.0.5`` is the IPv4 address ``10.0.0.5``, and a port after the address
+    (``10.0.0.5:51234`` or ``[2001:db8::1]:51234``) is dropped.
+    """
+    text = value.strip()
+    if text.startswith("["):
+        text = text[1:].partition("]")[0]
+    elif text.count(":") == 1:
+        text = text.partition(":")[0]
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    return getattr(address, "ipv4_mapped", None) or address
 
 
 @lru_cache(maxsize=32)
@@ -24,10 +42,10 @@ def ip_allowed(ip: str, allowlist: str) -> bool:
     """
     if not allowlist.strip():
         return True
+    address = parse_ip(ip)
+    if address is None:
+        return False
     try:
-        addr = ipaddress.ip_address(ip)
-        networks = _parse_allowlist(allowlist)
+        return any(address in network for network in _parse_allowlist(allowlist))
     except ValueError:
         return False
-
-    return any(addr in net for net in networks)

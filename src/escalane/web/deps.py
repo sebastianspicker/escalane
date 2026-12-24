@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from escalane.config.settings import Settings, get_settings
 from escalane.runtime.rate_limit import rate_limit_key
 from escalane.runtime.redis_atomic import increment_with_expiry, redis_text
+from escalane.security.ip_allowlist import parse_ip
 
 logger = logging.getLogger("escalane")
 _ADMIN_KEY_FAILURE_LIMIT = 5
@@ -124,31 +125,31 @@ def _parse_trusted_proxy_cidrs(
     return tuple(networks)
 
 
-def _is_ip(value: str) -> bool:
-    """Return whether a header or peer value is a literal IP address."""
-    try:
-        ipaddress.ip_address(value)
-    except ValueError:
-        return False
-    return True
-
-
 def _is_trusted_proxy(peer_ip: str, trusted_proxy_cidrs: str) -> bool:
     """Allow forwarding headers only when the immediate peer is explicitly trusted."""
-    if not trusted_proxy_cidrs.strip() or not _is_ip(peer_ip):
+    peer = parse_ip(peer_ip)
+    if peer is None or not trusted_proxy_cidrs.strip():
         return False
-    peer = ipaddress.ip_address(peer_ip)
     return any(peer in net for net in _parse_trusted_proxy_cidrs(trusted_proxy_cidrs))
 
 
-def _forwarded_client_ip(forwarded: str, trusted_proxy_cidrs: str, peer_ip: str) -> str:
+def _header_values(request: Request, name: str) -> list[str]:
+    """Return every value of a list header in order.
+
+    Some proxies add a second header line behind the one the client sent. Reading only
+    the first line would let the client choose the value.
+    """
+    return [value.strip() for line in request.headers.getlist(name) for value in line.split(",")]
+
+
+def _forwarded_client_ip(forwarded: list[str], trusted_proxy_cidrs: str, peer_ip: str) -> str:
     """Walk a proxy chain from the trusted peer toward the first untrusted client."""
-    for candidate in reversed(forwarded.split(",")):
-        candidate = candidate.strip()
-        if not _is_ip(candidate):
+    for candidate in reversed(forwarded):
+        address = parse_ip(candidate)
+        if address is None:
             return peer_ip
         if not _is_trusted_proxy(candidate, trusted_proxy_cidrs):
-            return candidate
+            return str(address)
     return peer_ip
 
 
@@ -159,16 +160,15 @@ def get_client_ip(request: Request, settings: Settings | None = None) -> str | N
     address. Callers must choose a fail-closed or shared-bucket policy rather
     than treating that request as loopback traffic.
     """
-    peer_ip = request.client.host if request.client else ""
-    forwarded = request.headers.get("x-forwarded-for")
+    peer = parse_ip(request.client.host if request.client else "")
+    if peer is None:
+        return None
+    peer_ip = str(peer)
     trusted_proxy_cidrs = settings.trusted_proxy_cidrs if settings else ""
-
+    forwarded = _header_values(request, "x-forwarded-for")
     if forwarded and _is_trusted_proxy(peer_ip, trusted_proxy_cidrs):
         return _forwarded_client_ip(forwarded, trusted_proxy_cidrs, peer_ip)
-
-    if _is_ip(peer_ip):
-        return peer_ip
-    return None
+    return peer_ip
 
 
 def is_secure_request(request: Request, settings: Settings | None = None) -> bool:
@@ -183,10 +183,10 @@ def is_secure_request(request: Request, settings: Settings | None = None) -> boo
 
     peer_ip = request.client.host if request.client else ""
     trusted_proxy_cidrs = settings.trusted_proxy_cidrs if settings else ""
-    forwarded_proto = request.headers.get("x-forwarded-proto", "")
-
-    if forwarded_proto and _is_trusted_proxy(peer_ip, trusted_proxy_cidrs):
-        first_proto = forwarded_proto.split(",")[0].strip().lower()
-        return first_proto == "https"
-
-    return False
+    forwarded_proto = _header_values(request, "x-forwarded-proto")
+    # The last value comes from the trusted peer; earlier ones may be the client's own.
+    return bool(
+        forwarded_proto
+        and _is_trusted_proxy(peer_ip, trusted_proxy_cidrs)
+        and forwarded_proto[-1].lower() == "https"
+    )

@@ -1,4 +1,4 @@
-"""Alarm trigger processing: idempotency, rate limiting, device validation, alarm creation."""
+"""Alarm intake: one stored alarm for every button press that needs one."""
 
 from __future__ import annotations
 
@@ -8,8 +8,7 @@ import logging
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
 
 from arq.connections import ArqRedis
 from sqlalchemy import select
@@ -34,9 +33,14 @@ from escalane.persistence.models import (
     Site,
 )
 from escalane.runtime.rate_limit import rate_limit_key
-from escalane.runtime.redis_atomic import compare_and_delete, increment_with_expiry, redis_text
+from escalane.runtime.redis_atomic import increment_with_expiry
 
 logger = logging.getLogger("escalane")
+
+# A second press within this time belongs to the same open alarm.
+DUPLICATE_WINDOW = timedelta(seconds=30)
+_MAX_EVENT_LENGTH = 200
+_MAX_USER_AGENT_LENGTH = 500
 
 
 @dataclass(kw_only=True)
@@ -63,9 +67,27 @@ class TriggerResult:
         return cls(success=False, error_code=code, error_message=message)
 
 
+@dataclass(frozen=True, slots=True)
+class _StoredAlarm:
+    """The committed alarm behind a press, kept apart from the ORM session."""
+
+    alarm_id: uuid.UUID
+    status: AlarmStatus
+    is_duplicate: bool
+
+
 def _hash_token_for_logging(token: str) -> str:
     """Create a safe hash of the token for logging purposes."""
     return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def _storable(text: str, limit: int) -> str:
+    """Keep caller-supplied text from failing the write: PostgreSQL rejects NUL."""
+    return text.replace("\x00", "")[:limit]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
 def _initial_alarm_outbox_events(alarm: Alarm) -> list[AlarmEventOutbox]:
@@ -82,23 +104,20 @@ def _initial_alarm_outbox_events(alarm: Alarm) -> list[AlarmEventOutbox]:
     ]
 
 
-def _valid_alarm_reservation(value: Any) -> bool:
-    """Return whether a Redis value names an existing alarm reservation."""
-    value_text = redis_text(value)
-    if value_text is None:
-        return False
-    try:
-        uuid.UUID(value_text)
-    except ValueError:
-        return False
-    return True
-
-
 class TriggerService:
-    """Service for idempotent, rate-limited alarm triggers."""
+    """Turn button presses into stored alarms and hand them to the worker.
 
-    _IDEMPOTENCY_LOOKUP_ATTEMPTS = 5
-    _IDEMPOTENCY_LOOKUP_DELAY_SECONDS = 0.05
+    PostgreSQL alone decides whether a press is new. Redis only carries the job to
+    the worker and counts rejected tokens, so a Redis outage cannot lose a press:
+    the alarm and its outbox events are committed, and the worker publishes them.
+    """
+
+    _STORE_ATTEMPTS = 3
+    _STORE_RETRY_SECONDS = 0.1
+    _PUBLISH_TIMEOUT_SECONDS = 3.0
+    _PENDING_CHECKS = 5
+    _PENDING_CHECK_SECONDS = 0.1
+    _LIMIT_TIMEOUT_SECONDS = 1.0
 
     def __init__(
         self,
@@ -111,346 +130,109 @@ class TriggerService:
 
         Args:
             session: Database session
-            redis: Redis connection for idempotency/rate limiting
+            redis: Redis connection for the job queue and rejected-token counters
             settings: Application settings
-            rate_limit_bucket: Optional pre-computed rate limit bucket
+            rate_limit_bucket: Minute bucket for rejected tokens; None disables counting
         """
         self._session = session
         self._redis = redis
         self._settings = settings
         self._rate_limit_bucket = rate_limit_bucket
 
-    def _get_idempotency_key(self, token: str) -> str:
-        """Get the Redis key for idempotency checking.
-
-        Args:
-            token: Device token
-
-        Returns:
-            Redis key string
-        """
-        # The reservation has a 30-second TTL. Including a shorter, 10-second
-        # time bucket in its key let a duplicate cross a bucket boundary and
-        # reserve a second alarm. Hash the token so the Redis key remains safe
-        # to inspect without exposing the bearer credential itself.
-        token_digest = hashlib.sha256(token.encode()).hexdigest()
-        return f"idemp:{token_digest}"
-
-    async def check_idempotency(self, token: str) -> tuple[bool, uuid.UUID | None]:
-        """Return (is_duplicate, existing_alarm_id) for this token."""
-        idem_key = self._get_idempotency_key(token)
-
-        existing_alarm_id = await self._redis.get(idem_key)
-        if existing_alarm_id is None:
-            return False, None
-
-        existing_alarm_text = redis_text(existing_alarm_id)
-        if existing_alarm_text is None:
-            await compare_and_delete(self._redis, idem_key, existing_alarm_id)
-            return False, None
-
-        try:
-            existing_uuid = uuid.UUID(existing_alarm_text)
-        except ValueError:
-            # Invalid UUID in Redis: clear only the value that was inspected.
-            await compare_and_delete(self._redis, idem_key, existing_alarm_id)
-            return False, None
-
-        return True, existing_uuid
-
-    async def reserve_alarm_id(self, token: str) -> uuid.UUID | None:
-        """Reserve an alarm ID for idempotency; None if the reservation failed."""
-        idem_key = self._get_idempotency_key(token)
-
-        for _attempt in range(3):
-            reserved_id = uuid.uuid4()
-            ok = await self._redis.set(idem_key, str(reserved_id), ex=30, nx=True)
-            if ok:
-                return reserved_id
-            existing = await self._redis.get(idem_key)
-            if existing is None:
-                continue
-            if _valid_alarm_reservation(existing):
-                break
-            # Retry only after atomically removing the corrupt value we inspected.
-            await compare_and_delete(self._redis, idem_key, existing)
-        logger.error(
-            "idempotency_reservation_failed",
-            extra={"token_hash": _hash_token_for_logging(token)},
+    async def _lock_device(self, token: str) -> Device | None:
+        """Load the active device for a token and serialize its presses until commit."""
+        if "\x00" in token:
+            return None
+        device = await self._session.scalar(
+            select(Device)
+            .where(Device.device_token == token)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
-        return None
+        if device is not None and device.active is False:
+            # Somebody pressed a real button. The caller gets the same answer as for an
+            # unknown token, so the log is the only place that shows it.
+            logger.warning("trigger_device_inactive", extra={"device_id": device.id})
+            return None
+        return device
 
-    async def clear_idempotency(self, token: str, alarm_id: uuid.UUID) -> None:
-        """Clear this request's reservation on error, only while it still owns the key."""
-        idem_key = self._get_idempotency_key(token)
-        await compare_and_delete(self._redis, idem_key, str(alarm_id))
+    async def _recent_open_alarm(self, device: Device, now: datetime) -> Alarm | None:
+        """Find the open alarm that this press repeats.
 
-    async def check_rate_limit(self, token: str) -> bool:
-        """Return True if within rate limits, False if exceeded."""
-        if self._rate_limit_bucket is None:
-            return True
-        rl_key = rate_limit_key(token, self._rate_limit_bucket)
-        rl_val = await increment_with_expiry(self._redis, rl_key, 70)
-        return rl_val <= self._settings.rate_limit_per_minute
-
-    async def validate_device(self, token: str) -> tuple[Device | None, str | None]:
-        """Validate device token and get device.
-
-        Args:
-            token: Device token
-
-        Returns:
-            Tuple of (device, error_message)
+        A closed or deleted alarm never counts: a press after it asks for help again.
+        The upper bound ignores alarms from the future after a clock correction.
         """
-        device = await self._session.scalar(select(Device).where(Device.device_token == token))
-        if device is None:
-            return None, "Unknown token"
-        if not device.person_id or not device.room_id:
-            return None, "Device mapping incomplete"
-        if device.active is False:
-            return None, "Device mapping incomplete"
-        if not await self._device_context_active(device):
-            return None, "Device mapping incomplete"
-        return device, None
+        alarm: Alarm | None = await self._session.scalar(
+            select(Alarm)
+            .where(
+                Alarm.device_id == device.id,
+                Alarm.status.in_([AlarmStatus.TRIGGERED, AlarmStatus.ACKNOWLEDGED]),
+                Alarm.deleted_at.is_(None),
+                Alarm.created_at >= now - DUPLICATE_WINDOW,
+                Alarm.created_at <= now + DUPLICATE_WINDOW,
+            )
+            .order_by(Alarm.created_at.desc())
+            .limit(1)
+        )
+        return alarm
 
-    async def _device_context_active(self, device: Device) -> bool:
-        """Reject devices whose mapped person, room, or site has been deactivated."""
-        person = await self._session.get(Person, device.person_id)
-        room = await self._session.get(Room, device.room_id)
-        if person is not None and person.active is False:
-            return False
-        if room is not None and room.active is False:
-            return False
-        if room is None:
-            return True
-        site = await self._session.get(Site, room.site_id)
-        return site is None or site.active is not False
+    async def _alarm_context(self, device: Device) -> tuple[str | None, list[str]]:
+        """Return the site and what is wrong with the device's person, room and site."""
+        person = await self._session.get(Person, device.person_id) if device.person_id else None
+        room = await self._session.get(Room, device.room_id) if device.room_id else None
+        site = await self._session.get(Site, room.site_id) if room else None
+        problems = [
+            f"{name} {'missing' if record is None else 'inactive'}"
+            for name, record in (("person", person), ("room", room), ("site", site))
+            if record is None or record.active is False
+        ]
+        return room.site_id if room else None, problems
 
-    async def create_alarm(
+    async def _create_alarm(
         self,
         device: Device,
-        alarm_id: uuid.UUID,
+        *,
+        now: datetime,
         client_ip: str,
         user_agent: str,
-        event: str | None = None,
-        request_id: str | None = None,
+        event: str | None,
+        request_id: str | None,
     ) -> Alarm:
-        """Create a new alarm.
-
-        Args:
-            device: Device that triggered the alarm
-            alarm_id: Pre-reserved alarm ID
-            client_ip: Client IP address
-            user_agent: User agent string
-            event: Event type (optional)
-
-        Returns:
-            Created alarm instance
-        """
-        room = await self._session.get(Room, device.room_id)
-        site_id = room.site_id if room else None
-
-        ack_token = secrets.token_urlsafe(32)
-        now = datetime.now(UTC)
+        """Commit a new alarm with its lifecycle events."""
+        site_id, problems = await self._alarm_context(device)
         device.last_seen_at = now
-
         alarm = Alarm(
-            id=alarm_id,
+            id=uuid.uuid4(),
             status=AlarmStatus.TRIGGERED,
             source="yealink",
-            event=event or "alarm.trigger",
+            event=_storable(event or "", _MAX_EVENT_LENGTH) or "alarm.trigger",
+            created_at=now,
             person_id=device.person_id,
             room_id=device.room_id,
             site_id=site_id,
             device_id=device.id,
             severity=DEFAULT_SEVERITY,
             silent=True,
-            ack_token=ack_token,
+            ack_token=secrets.token_urlsafe(32),
             meta={
                 "received_at": now.isoformat(),
                 "client_ip": client_ip,
-                "user_agent": user_agent,
+                "user_agent": _storable(user_agent, _MAX_USER_AGENT_LENGTH),
                 **({"request_id": request_id} if request_id else {}),
-                "idempotency": {"key": self._get_idempotency_key(device.device_token)},
             },
         )
         self._session.add_all([alarm, *_initial_alarm_outbox_events(alarm)])
         await self._session.commit()
-
-        return alarm
-
-    async def _load_alarm_with_retry(self, alarm_id: uuid.UUID) -> Alarm | None:
-        """Bridge the short Redis-reservation/DB-commit window for duplicate triggers."""
-        for attempt in range(self._IDEMPOTENCY_LOOKUP_ATTEMPTS):
-            alarm = await self._session.get(Alarm, alarm_id)
-            if alarm is not None:
-                return alarm
-            if attempt < self._IDEMPOTENCY_LOOKUP_ATTEMPTS - 1:
-                await asyncio.sleep(self._IDEMPOTENCY_LOOKUP_DELAY_SECONDS)
-        return None
-
-    async def _publish_alarm_events(self, alarm: Alarm) -> bool:
-        """Publish durable outbox events; False when events stay pending or delivery failed."""
-        alarm_id = alarm.id
-        try:
-            await dispatch_pending_alarm_events(
-                self._session, self._redis, logger=logger, alarm_id=alarm_id
+        if problems:
+            # An alarm without a name or room is worth far more than no alarm.
+            logger.warning(
+                "alarm_context_incomplete",
+                extra={
+                    "alarm_id": str(alarm.id),
+                    "device_id": device.id,
+                    "problems": ", ".join(problems),
+                },
             )
-            return not await has_pending_alarm_events(self._session, alarm_id)
-        except Exception:
-            try:
-                await self._session.rollback()
-            except Exception:
-                logger.exception(
-                    "alarm_event_delivery_rollback_failed",
-                    extra={"alarm_id": str(alarm_id)},
-                )
-            logger.exception(
-                "alarm_event_delivery_failed",
-                extra={"alarm_id": str(alarm_id)},
-            )
-            return False
-
-    def _validate_trigger(self, token: str) -> tuple[bool, str | None]:
-        """Return (is_valid, error_message) for the trigger token."""
-        if not token or not token.strip():
-            return False, "Token is required"
-        return True, None
-
-    async def _check_idempotency(
-        self,
-        token: str,
-    ) -> tuple[bool, uuid.UUID | None, Alarm | None]:
-        """Return (is_duplicate, alarm_id, existing_alarm) for this token."""
-        is_duplicate, existing_id = await self.check_idempotency(token)
-        if is_duplicate and existing_id:
-            # The Redis key is reserved before the DB commit. A duplicate request
-            # can arrive in that small window, so wait briefly for the row to
-            # become visible before deciding this is still "being created".
-            existing_alarm = await self._load_alarm_with_retry(existing_id)
-            if existing_alarm:
-                logger.info(
-                    "trigger_idempotent",
-                    extra={
-                        "alarm_id": str(existing_id),
-                        "token_hash": _hash_token_for_logging(token),
-                    },
-                )
-                return True, existing_id, existing_alarm
-            return True, existing_id, None
-        return False, None, None
-
-    async def _handle_duplicate_alarm(self, alarm: Alarm) -> TriggerResult:
-        """Return idempotent success only after retrying any unfinished downstream dispatch."""
-        if not await self._publish_alarm_events(alarm):
-            return TriggerResult.error(
-                503,
-                "Alarm already exists, but downstream processing still needs a retry request.",
-            )
-        return TriggerResult.ok(alarm.id, alarm.status, is_duplicate=True)
-
-    def _rate_limit_error(self, token: str) -> TriggerResult:
-        """Log a redacted rate-limit rejection and retain a uniform caller-safe response."""
-        logger.warning(
-            "rate_limit_exceeded",
-            extra={
-                "token_hash": _hash_token_for_logging(token),
-                "limit": self._settings.rate_limit_per_minute,
-            },
-        )
-        return TriggerResult.error(429, "Rate limit exceeded")
-
-    async def _duplicate_trigger_result(self, token: str) -> TriggerResult | None:
-        """Return an existing alarm result before allocating another idempotency reservation."""
-        is_duplicate, _, existing_alarm = await self._check_idempotency(token)
-        if not is_duplicate:
-            return None
-        if existing_alarm:
-            return await self._handle_duplicate_alarm(existing_alarm)
-        return TriggerResult.error(409, "An alarm for this token is already being created.")
-
-    async def _validate_device_for_trigger(self, token: str) -> Device | TriggerResult:
-        """Validate device mapping before allocating token-derived Redis state."""
-        device, device_error = await self.validate_device(token)
-        if device_error or device is None:
-            # One public answer for unknown and inactive tokens, so callers cannot probe
-            # for valid device tokens; the reason goes to the log only.
-            logger.info(
-                "trigger_device_rejected",
-                extra={"reason": device_error, "token_hash": _hash_token_for_logging(token)},
-            )
-            return TriggerResult.error(404, "Unknown or inactive device")
-        return device
-
-    async def _create_alarm_for_trigger(
-        self,
-        *,
-        token: str,
-        device: Device,
-        alarm_id: uuid.UUID,
-        client_ip: str,
-        user_agent: str,
-        event: str | None,
-        request_id: str | None,
-    ) -> Alarm | TriggerResult:
-        """Create the durable alarm or clear the still-owned reservation after a failed commit."""
-        try:
-            return await self.create_alarm(
-                device=device,
-                alarm_id=alarm_id,
-                client_ip=client_ip,
-                user_agent=user_agent,
-                event=event,
-                request_id=request_id,
-            )
-        except Exception:
-            await self.clear_idempotency(token, alarm_id)
-            logger.exception(
-                "alarm_create_failed",
-                extra={"alarm_id": str(alarm_id), "token_hash": _hash_token_for_logging(token)},
-            )
-            return TriggerResult.error(500, "Alarm creation failed")
-
-    async def _prepare_new_alarm(
-        self,
-        *,
-        token: str,
-        client_ip: str,
-        user_agent: str,
-        event: str | None,
-        request_id: str | None,
-    ) -> tuple[Alarm, Device] | TriggerResult:
-        """Validate, rate limit, reserve, and create before dispatch begins."""
-        device_or_error = await self._validate_device_for_trigger(token)
-        if isinstance(device_or_error, TriggerResult):
-            return device_or_error
-
-        if not await self.check_rate_limit(token):
-            return self._rate_limit_error(token)
-
-        alarm_id = await self.reserve_alarm_id(token)
-        if not alarm_id:
-            # A duplicate in progress is not an idempotency-store failure.
-            return await self._duplicate_trigger_result(token) or TriggerResult.error(
-                500, "Idempotency failure"
-            )
-
-        alarm_or_error = await self._create_alarm_for_trigger(
-            token=token,
-            device=device_or_error,
-            alarm_id=alarm_id,
-            client_ip=client_ip,
-            user_agent=user_agent,
-            event=event,
-            request_id=request_id,
-        )
-        if isinstance(alarm_or_error, TriggerResult):
-            return alarm_or_error
-
-        return alarm_or_error, device_or_error
-
-    def _log_alarm_triggered(self, alarm: Alarm, device: Device) -> None:
-        """Record non-secret correlation fields after a fully accepted trigger workflow."""
         logger.info(
             "alarm_triggered",
             extra={
@@ -460,6 +242,89 @@ class TriggerService:
                 "room_id": device.room_id,
             },
         )
+        return alarm
+
+    async def _store_press(
+        self,
+        token: str,
+        *,
+        client_ip: str,
+        user_agent: str,
+        event: str | None,
+        request_id: str | None,
+    ) -> _StoredAlarm | None:
+        """Return the alarm for this press, new or existing; None for a rejected token."""
+        device = await self._lock_device(token)
+        if device is None:
+            await self._session.rollback()
+            return None
+        now = _now()
+        existing = await self._recent_open_alarm(device, now)
+        if existing is not None:
+            await self._session.commit()
+            logger.info(
+                "trigger_idempotent",
+                extra={"alarm_id": str(existing.id), "device_id": device.id},
+            )
+            return _StoredAlarm(existing.id, existing.status, is_duplicate=True)
+        alarm = await self._create_alarm(
+            device,
+            now=now,
+            client_ip=client_ip,
+            user_agent=user_agent,
+            event=event,
+            request_id=request_id,
+        )
+        return _StoredAlarm(alarm.id, alarm.status, is_duplicate=False)
+
+    async def _rollback(self) -> None:
+        try:
+            await self._session.rollback()
+        except Exception:
+            logger.exception("trigger_rollback_failed")
+
+    async def _publish_alarm_events(self, alarm_id: uuid.UUID) -> bool:
+        """Queue the alarm's events; False when they stay stored for the worker to publish."""
+        try:
+            async with asyncio.timeout(self._PUBLISH_TIMEOUT_SECONDS):
+                await dispatch_pending_alarm_events(
+                    self._session, self._redis, logger=logger, alarm_id=alarm_id
+                )
+                for check in range(self._PENDING_CHECKS):
+                    if not await has_pending_alarm_events(self._session, alarm_id):
+                        return True
+                    # A second press at the same moment may be publishing the same rows.
+                    await self._session.rollback()
+                    if check < self._PENDING_CHECKS - 1:
+                        await asyncio.sleep(self._PENDING_CHECK_SECONDS)
+        except Exception:
+            await self._rollback()
+            logger.exception("alarm_event_delivery_failed", extra={"alarm_id": str(alarm_id)})
+        return False
+
+    async def _reject_token(self, token: str, client_ip: str) -> TriggerResult:
+        """Answer unknown and inactive tokens alike and slow down guessing by address.
+
+        A known, active device is never limited, however often its button is pressed.
+        """
+        logger.info(
+            "trigger_device_rejected",
+            extra={"client_ip": client_ip, "token_hash": _hash_token_for_logging(token)},
+        )
+        if self._rate_limit_bucket is not None:
+            try:
+                async with asyncio.timeout(self._LIMIT_TIMEOUT_SECONDS):
+                    rejected = await increment_with_expiry(
+                        self._redis,
+                        rate_limit_key(f"trigger-rejected:{client_ip}", self._rate_limit_bucket),
+                        70,
+                    )
+            except Exception as exc:
+                logger.warning("trigger_limit_unavailable", extra={"error": type(exc).__name__})
+            else:
+                if rejected > self._settings.rate_limit_per_minute:
+                    return TriggerResult.error(429, "Rate limit exceeded")
+        return TriggerResult.error(404, "Unknown or inactive device")
 
     async def process_trigger(
         self,
@@ -469,38 +334,47 @@ class TriggerService:
         event: str | None = None,
         request_id: str | None = None,
     ) -> TriggerResult:
-        """Process an alarm trigger request (orchestrator).
+        """Store the alarm for one press, then hand it to the worker.
 
-        Delegates to smaller methods: validate, idempotency check,
-        rate limit check, enrich data, evaluate policies,
-        create alarm, send notifications.
+        The write is tried again after any failure, because the phone does not retry.
+        If a lost connection hid a successful commit, the next attempt finds that alarm
+        as the existing one instead of creating a second.
         """
-        is_valid, validation_error = self._validate_trigger(token)
-        if not is_valid:
-            return TriggerResult.error(400, validation_error or "Validation failed")
+        if not token.strip():
+            return TriggerResult.error(400, "Token is required")
 
-        duplicate_result = await self._duplicate_trigger_result(token)
-        if duplicate_result is not None:
-            return duplicate_result
+        for attempt in range(1, self._STORE_ATTEMPTS + 1):
+            try:
+                stored = await self._store_press(
+                    token,
+                    client_ip=client_ip,
+                    user_agent=user_agent,
+                    event=event,
+                    request_id=request_id,
+                )
+                break
+            except Exception:
+                await self._rollback()
+                logger.exception(
+                    "alarm_create_failed",
+                    extra={"token_hash": _hash_token_for_logging(token), "attempt": attempt},
+                )
+                if attempt < self._STORE_ATTEMPTS:
+                    await asyncio.sleep(self._STORE_RETRY_SECONDS * attempt)
+        else:
+            return TriggerResult.error(500, "Alarm creation failed")
 
-        prepared = await self._prepare_new_alarm(
-            token=token,
-            client_ip=client_ip,
-            user_agent=user_agent,
-            event=event,
-            request_id=request_id,
-        )
-        if isinstance(prepared, TriggerResult):
-            return prepared
+        if stored is None:
+            return await self._reject_token(token, client_ip)
 
-        alarm, device = prepared
-        alarm_id = alarm.id  # read before awaiting: a rollback expires the instance
-        if not await self._publish_alarm_events(alarm):
-            logger.warning("alarm_event_enqueue_incomplete", extra={"alarm_id": str(alarm_id)})
+        if not await self._publish_alarm_events(stored.alarm_id):
+            logger.warning(
+                "alarm_event_enqueue_incomplete", extra={"alarm_id": str(stored.alarm_id)}
+            )
             return TriggerResult.error(
                 503,
-                "Alarm was created, but downstream processing still needs a retry request.",
+                "Alarm already exists, but downstream processing still needs a retry request."
+                if stored.is_duplicate
+                else "Alarm was created, but downstream processing still needs a retry request.",
             )
-
-        self._log_alarm_triggered(alarm, device)
-        return TriggerResult.ok(alarm.id, alarm.status)
+        return TriggerResult.ok(stored.alarm_id, stored.status, stored.is_duplicate)

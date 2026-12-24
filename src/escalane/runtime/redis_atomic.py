@@ -1,15 +1,8 @@
-"""Small Redis value and atomic ownership helpers."""
+"""Small Redis value and atomic counter helpers."""
 
 from __future__ import annotations
 
 from typing import Any
-
-_COMPARE_AND_DELETE_SCRIPT = """
-if redis.call("get", KEYS[1]) == ARGV[1] then
-    return redis.call("del", KEYS[1])
-end
-return 0
-"""
 
 _INCREMENT_WITH_EXPIRY_SCRIPT = """
 local count = redis.call("incr", KEYS[1])
@@ -30,15 +23,6 @@ def redis_text(value: object) -> str | None:
         except UnicodeDecodeError:
             return None
     return None
-
-
-async def compare_and_delete(redis: Any, key: str, expected: Any) -> bool:
-    """Delete a Redis key atomically only while it contains ``expected``."""
-    try:
-        deleted = await redis.eval(_COMPARE_AND_DELETE_SCRIPT, 1, key, expected)
-    except TypeError:
-        return False
-    return bool(deleted)
 
 
 async def increment_with_expiry(redis: Any, key: str, ttl_seconds: int) -> int:

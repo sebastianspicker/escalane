@@ -165,8 +165,8 @@ class AlarmStatus(StrEnum):
 class Alarm(Base):
     """Persisted alarm lifecycle row.
 
-    `meta` holds operational metadata such as request IDs, idempotency details,
-    and event-delivery recovery state. Long-lived operator notes belong in
+    `meta` holds operational metadata such as request IDs and event-delivery
+    recovery state. Long-lived operator notes belong in
     `AlarmNote`; notification attempts belong in `AlarmNotification`.
     """
 

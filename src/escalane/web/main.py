@@ -9,14 +9,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from arq.connections import RedisSettings, create_pool
+from arq.connections import ArqRedis
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from escalane import __version__
 from escalane.config.settings import Settings, get_settings
-from escalane.operations.redis_connection import limit_redis_waits
+from escalane.operations.redis_connection import REDIS_ANSWER_TIMEOUT_SECONDS
 from escalane.persistence.engine import create_async_engine_from_settings
 from escalane.persistence.session import create_sessionmaker
 from escalane.telemetry.logging import configure_logging
@@ -38,13 +38,16 @@ def _build_engine(
     return create_async_engine_from_settings(resolved_settings)
 
 
-async def _build_redis(resolved_settings: Settings, injected_redis: Any | None) -> Any:
+def _build_redis(resolved_settings: Settings, injected_redis: Any | None) -> Any:
     """Use an injected test pool or create the Redis pool used by API and worker handoff."""
     if injected_redis is not None:
         return injected_redis
-    redis = await create_pool(RedisSettings.from_dsn(str(resolved_settings.redis_url)))
-    await limit_redis_waits(redis)
-    return redis
+    # No ping here, unlike ARQ's create_pool: intake has to start while Redis is down.
+    return ArqRedis.from_url(
+        str(resolved_settings.redis_url),
+        socket_connect_timeout=1,
+        socket_timeout=REDIS_ANSWER_TIMEOUT_SECONDS,
+    )
 
 
 async def _close_lifespan_resources(
@@ -90,7 +93,7 @@ def _lifespan(
             engine = _build_engine(resolved_settings, injected_engine)
             app.state.engine = engine
             app.state.sessionmaker = create_sessionmaker(engine)
-            redis = await _build_redis(resolved_settings, injected_redis)
+            redis = _build_redis(resolved_settings, injected_redis)
             app.state.redis = redis
             yield
         finally:

@@ -31,7 +31,7 @@ constraints-refresh:
 	$(PYTHON) scripts/check_constraints.py
 
 dev:
-	$(PYTHON) -m uvicorn escalane.web.main:app --reload --no-access-log
+	$(PYTHON) -m uvicorn escalane.web.main:app --reload --port 8080 --no-access-log --no-proxy-headers
 
 test-postgres-smoke:
 	@test -n "$(POSTGRES_TEST_URL)" || { echo "TEST_POSTGRES_URL or DATABASE_URL is required for the PostgreSQL smoke test." >&2; exit 2; }
