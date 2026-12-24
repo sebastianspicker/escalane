@@ -18,7 +18,7 @@ from escalane.web.schemas import AlarmOut, ExportFormat
 
 # A spreadsheet may split at semicolons, tabs or line breaks as well as at commas, so a
 # formula can start after any of them. The byte order mark makes Excel read UTF-8.
-_CSV_FORMULA_START = re.compile(r"(^|[;\t\r\n])(?=[=+\-@\t\r])")
+_CSV_FORMULA_START = re.compile(r"(^|[;\t\r\n])(?=[\"\s]*[=+\-@\t\r])")
 _BYTE_ORDER_MARK = "\ufeff"
 _EXPORT_TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 _CSV_FIELD_NAMES = [

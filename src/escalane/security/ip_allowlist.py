@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from functools import lru_cache
+
+_ADDRESS_WITH_PORT = re.compile(
+    r"\[(?P<v6>[0-9A-Fa-f:.]+)\](?::[0-9]{1,5})?|(?P<v4>[0-9.]+):[0-9]{1,5}"
+)
 
 
 def parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -12,11 +17,8 @@ def parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None
     ``::ffff:10.0.0.5`` is the IPv4 address ``10.0.0.5``, and a port after the address
     (``10.0.0.5:51234`` or ``[2001:db8::1]:51234``) is dropped.
     """
-    text = value.strip()
-    if text.startswith("["):
-        text = text[1:].partition("]")[0]
-    elif text.count(":") == 1:
-        text = text.partition(":")[0]
+    with_port = _ADDRESS_WITH_PORT.fullmatch(value.strip())
+    text = (with_port["v6"] or with_port["v4"]) if with_port else value.strip()
     try:
         address = ipaddress.ip_address(text)
     except ValueError:

@@ -6,6 +6,8 @@ import hashlib
 import json
 import logging
 import secrets
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import yaml
@@ -149,6 +151,7 @@ async def apply_seed_payload(
     data: dict[str, Any],
     settings: Settings,
     commit: bool = True,
+    before_each_attempt: Callable[[], object] = lambda: None,
 ) -> SeedSummary:
     """Apply parsed seed data, or only try it; nothing is stored unless all of it is valid.
 
@@ -157,6 +160,7 @@ async def apply_seed_payload(
     """
     for attempt in range(1, _IMPORT_ATTEMPTS + 1):
         try:
+            before_each_attempt()
             return await apply_seed(session, data, settings, commit=commit)
         except IntegrityError as exc:
             await session.rollback()
@@ -184,7 +188,8 @@ async def apply_seed_import(
     request_id: str | None,
 ) -> SeedSummary:
     """Audit and apply a seed import in one transaction."""
-    add_admin_audit_event(
+    record_import = partial(
+        add_admin_audit_event,
         session,
         operator_name=operator_name,
         action="import",
@@ -193,4 +198,7 @@ async def apply_seed_import(
         changed_fields={"content_hash": digest, "sections": seed_sections(data)},
         request_id=request_id,
     )
-    return await apply_seed_payload(session, data=data, settings=settings)
+    # A rolled back attempt loses its audit record too, so each attempt writes its own.
+    return await apply_seed_payload(
+        session, data=data, settings=settings, before_each_attempt=record_import
+    )

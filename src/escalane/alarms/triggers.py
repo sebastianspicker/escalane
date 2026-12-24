@@ -180,7 +180,7 @@ class TriggerService:
         return alarm
 
     async def _alarm_context(self, device: Device) -> tuple[str | None, list[str]]:
-        """Return the site and what is wrong with the device's person, room and site."""
+        """Return the site, and what keeps this device from raising an alarm."""
         person = await self._session.get(Person, device.person_id) if device.person_id else None
         room = await self._session.get(Room, device.room_id) if device.room_id else None
         site = await self._session.get(Site, room.site_id) if room else None
@@ -195,6 +195,7 @@ class TriggerService:
         self,
         device: Device,
         *,
+        site_id: str | None,
         now: datetime,
         client_ip: str,
         user_agent: str,
@@ -202,7 +203,6 @@ class TriggerService:
         request_id: str | None,
     ) -> Alarm:
         """Commit a new alarm with its lifecycle events."""
-        site_id, problems = await self._alarm_context(device)
         device.last_seen_at = now
         alarm = Alarm(
             id=uuid.uuid4(),
@@ -226,16 +226,6 @@ class TriggerService:
         )
         self._session.add_all([alarm, *_initial_alarm_outbox_events(alarm)])
         await self._session.commit()
-        if problems:
-            # An alarm without a name or room is worth far more than no alarm.
-            logger.warning(
-                "alarm_context_incomplete",
-                extra={
-                    "alarm_id": str(alarm.id),
-                    "device_id": device.id,
-                    "problems": ", ".join(problems),
-                },
-            )
         logger.info(
             "alarm_triggered",
             extra={
@@ -270,6 +260,16 @@ class TriggerService:
                 extra={"alarm_id": str(existing.id), "device_id": device.id},
             )
             return _StoredAlarm(existing.id, existing.status, is_duplicate=True)
+        site_id, problems = await self._alarm_context(device)
+        if problems:
+            # Somebody pressed a real button. The phone gets the same answer as for an
+            # unknown token, so the log is the only place that names the reason.
+            logger.warning(
+                "trigger_device_incomplete",
+                extra={"device_id": device.id, "problems": ", ".join(problems)},
+            )
+            await self._session.rollback()
+            return await self._reject_token(token, client_ip)
         if await self._over_limit(token):
             await self._session.rollback()
             logger.warning(
@@ -282,6 +282,7 @@ class TriggerService:
             return TriggerResult.error(429, "Rate limit exceeded")
         alarm = await self._create_alarm(
             device,
+            site_id=site_id,
             now=now,
             client_ip=client_ip,
             user_agent=user_agent,

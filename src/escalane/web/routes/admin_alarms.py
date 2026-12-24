@@ -422,7 +422,7 @@ def _validate_bulk_request(action: str, reason: str | None, raw_ids: list[Any]) 
     """Reject empty selections and cancellation requests that lack an audit reason."""
     if not raw_ids:
         raise HTTPException(status_code=422, detail="selection_required")
-    if action == "cancel" and not (reason or "").strip():
+    if action == "cancel" and _clean(reason) is None:
         raise HTTPException(status_code=422, detail="reason_required")
 
 
