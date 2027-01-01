@@ -1,6 +1,6 @@
 # Build separately so that sources and build tools never enter the runtime image. Every
 # locked dependency has a wheel for amd64 and arm64, and psycopg brings its own libpq.
-FROM python:3.14.7-slim-trixie@sha256:cae66f2ef0ec51a9891263eeee7f987dacf0a9879e8aa9353d5606e0530619a5 AS builder
+FROM python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS builder
 
 WORKDIR /build
 
@@ -21,7 +21,7 @@ RUN pip install --no-cache-dir \
     /build
 
 # Start again from the minimal pinned base to reduce runtime attack surface.
-FROM python:3.14.7-slim-trixie@sha256:cae66f2ef0ec51a9891263eeee7f987dacf0a9879e8aa9353d5606e0530619a5 AS production
+FROM python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS production
 
 LABEL org.opencontainers.image.title="escalane" \
     org.opencontainers.image.description="Escalane public-alpha alarm intake, acknowledgement, notification, and escalation" \
